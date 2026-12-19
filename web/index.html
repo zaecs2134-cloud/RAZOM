@@ -50,7 +50,7 @@ body{min-height:100vh}button,a,input,select,textarea{ -webkit-tap-highlight-colo
 <style id="RAZOM_OPS_32">
 #opsCenter[hidden],.ops-hide{display:none!important}.ops-center{margin:0 0 20px;border:1px solid #d8e5de;background:#f7faf8;border-radius:14px;padding:18px}.ops-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.ops-heading h3{margin:0;color:#174c3a;font-size:1.15rem}.ops-eyebrow{font-size:.72rem;text-transform:uppercase;letter-spacing:.12em;color:#52776a;font-weight:800}.ops-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 0}.ops-tile{background:white;border:1px solid #dce7e1;border-radius:10px;padding:12px}.ops-tile b{font-size:1.5rem;display:block;color:#14533e}.ops-tile small{color:#52675e}.ops-actions{display:flex;flex-wrap:wrap;gap:8px}.ops-actions button,.ops-star{font-size:.83rem;min-height:38px;padding:8px 12px}.ops-star[aria-pressed=true],#opsOnly[aria-pressed=true]{background:#e2f3e8;border-color:#33815f;color:#185139}.ops-age{display:inline-block;margin-left:6px;color:#4c655a;background:#edf3ef;border-radius:6px;padding:3px 7px;font-size:.76rem}.ops-bars{margin-top:12px;display:grid;gap:7px}.ops-bar{display:grid;grid-template-columns:minmax(105px,1fr) 2fr 32px;gap:10px;align-items:center;font-size:.82rem}.ops-track{height:8px;background:#e1ebe5;border-radius:20px;overflow:hidden}.ops-track i{display:block;height:100%;background:#2f8a69;border-radius:20px}.ops-note{font-size:.77rem;color:#536b60;margin:10px 0 0}.ops-shortcuts{margin:10px 0 0;color:#345f4d;font-size:.82rem}.ops-shortcuts kbd{background:white;border:1px solid #c9d9d0;border-radius:4px;padding:2px 5px;font:inherit}.ops-shortcuts p{margin:7px 0}.ops-center button:disabled{opacity:.5}.ops-marked{outline:2px solid #76ac91;outline-offset:-2px}@media(max-width:650px){.ops-grid{grid-template-columns:1fr 1fr}.ops-tile:last-child{grid-column:1/-1}.ops-center{padding:13px}.ops-bar{grid-template-columns:100px 1fr 25px}.ops-actions button{flex:1 1 130px}}
 </style>
-<link rel="stylesheet" href="/plus/static/plus.css?v=40">
+<link rel="stylesheet" href="/plus/static/plus.css?v=401">
 </head>
 <body>
 <a class="skip-link" href="#main">Перейти до основного вмісту</a>
@@ -202,13 +202,9 @@ async function loadSuggestions(){try{const data=await api('/suggestions');$('sug
 async function loadAnalytics(){if(me.role!=='admin')return;try{const [a,vol,guest]=await Promise.all([api('/admin/analytics'),api('/admin/volunteers'),api('/admin/guest-requests/pending')]);$('stats').innerHTML=`<div><b>${a.requests_total}</b>Всього заявок</div><div><b>${a.verified_volunteers}</b>Перевірених волонтерів</div><div><b>${guest.length}</b>Заявок на перевірці</div>`;$('pendingVolunteers').innerHTML=vol.length?vol.map(v=>`<article class="queue-item"><b>${safe(v.full_name)}</b><p>${safe(v.email)}</p><button class="btn" data-verify="${v.id}">Підтвердити волонтера</button></article>`).join(''):'<p class="muted">Нових волонтерів немає.</p>';$('guestReviewList').innerHTML=guest.length?guest.map(r=>`<article class="queue-item"><span class="badge">${safe(categories[r.category])}</span><h3>Заявка №${r.id}</h3><p>${safe(r.city)} · ${r.people_count} люд.</p><div class="actions"><button class="btn btn-outline" data-review-detail="${r.id}">Переглянути контакти</button><button class="btn" data-review="${r.id}">Перевірено — відкрити волонтерам</button></div><div id="reviewDetails${r.id}"></div></article>`).join(''):'<p class="muted">Усі гостьові заявки перевірено.</p>';$('statusStats').innerHTML=Object.entries(a.by_status).map(([s,n])=>`<p>${safe(states[s]||s)}: <b>${n}</b></p>`).join('');document.querySelectorAll('[data-verify]').forEach(b=>b.onclick=async()=>{try{await api(`/admin/users/${b.dataset.verify}/verify`,'PATCH');notify('Волонтера підтверджено');await loadAnalytics()}catch(err){notify(err.message,true)}});document.querySelectorAll('[data-review-detail]').forEach(b=>b.onclick=async()=>{try{const r=await api(`/requests/${b.dataset.reviewDetail}`);$(`reviewDetails${r.id}`).innerHTML=`<div class="result"><b>Тестовий контакт:</b><p>${safe(r.phone)}</p><p><b>Населений пункт:</b> ${safe(r.city)}</p><p><b>Адреса:</b> ${safe(r.address)}</p><p>${safe(r.description)}</p></div>`}catch(err){notify(err.message,true)}});document.querySelectorAll('[data-review]').forEach(b=>b.onclick=async()=>{if(!confirm('Підтвердіть лише після перевірки заявки та контакту. Продовжити?'))return;try{await api(`/admin/guest-requests/${b.dataset.review}/review`,'PATCH');notify('Заявку відкрито волонтерам');await loadAnalytics();await loadRequests()}catch(err){notify(err.message,true)}})}catch(err){notify(err.message,true)}}
 /* RAZOM 2.5 extras — inserted into web/index.html by apply_razom_upgrade.py */
 let razomMap = null;
-let razomMapLayers = [];
-let razomMapBounds = null;
 
 function razomClearMap() {
   if (razomMap) { razomMap.remove(); razomMap = null; }
-  razomMapLayers = [];
-  razomMapBounds = null;
   const el = $('geoMap');
   if (el) el.innerHTML = '';
 }
@@ -310,7 +306,8 @@ async function razomLoadGeography() {
     const L = await razomLoadLeaflet();
     if (run !== razomGeoRun || !razomCanViewMap()) return;
     razomClearMap();
-    razomMap = L.map('geoMap', {scrollWheelZoom: false});
+    // A filter switch can dispose the map before a zoom transition finishes.
+    razomMap = L.map('geoMap', {scrollWheelZoom: false, zoomAnimation: false});
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors',
       maxZoom: 18,
@@ -356,14 +353,12 @@ async function razomLoadGeography() {
     };
     const fitPoints = () => {
       if (run !== razomGeoRun || !razomMap) return;
-      razomMapBounds = coords;
       if (coords.length === 1) razomMap.setView(coords[0], 9);
       else if (coords.length > 1) razomMap.fitBounds(coords, {padding: [30, 30], maxZoom: 9});
       setTimeout(() => { if (run === razomGeoRun) razomMap?.invalidateSize(); }, 120);
     };
     data.points.forEach(addPoint);
     fitPoints();
-    window.RazomPlus?.attachMap(razomMap);
     const unresolved = [];
     /* RAZOM 3.3 privacy */
     const missingToResolve = me?.role === 'admin' ? data.unmapped.filter(showPoint) : [];
@@ -396,7 +391,7 @@ async function razomLoadGeography() {
         }
       } catch { /* Map still works without logistics. */ }
     }
-    if (run === razomGeoRun) {fitPoints(); window.RazomPlus?.fit();}
+    if (run === razomGeoRun) fitPoints();
   } catch (error) {
     if (run === razomGeoRun) info.textContent = `Не вдалося завантажити мапу: ${error.message}`;
   }
@@ -580,6 +575,6 @@ tab = function(name) {
  draw();
 })();
 </script>
-<script src="/plus/static/plus.js?v=40"></script>
+<script src="/plus/static/plus.js?v=401"></script>
 </body>
 </html>

@@ -1,7 +1,6 @@
 """Run via python -m pytest on an isolated copy. Only fabricated data, no API keys."""
 import os
 import hashlib
-import re
 import secrets
 from datetime import timedelta
 
@@ -17,7 +16,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 import main as m
-from razom_plus import assistant, voice, rooms, points
+from razom_plus import voice, rooms
 
 
 @pytest.fixture()
@@ -168,29 +167,26 @@ def test_draft_has_no_side_effects(state,text,category,n):
     assert not c.get('/admin/guest-requests/pending',headers=h['admin']).json()
 
 
-def test_point_publication(state):
-    c,h=state
-    p=dict(city='Тестове',address='Громадський центр',title='Тестовий пункт',hours='Пн 10:00',services='Вода',lat=50.51,lng=30.8)
-    path='/plus/admin/points'
-    for name in ('v','a','inactive'):
-        assert c.post(path,headers=h[name],json=p).status_code==403
-    assert c.post(path,headers=h["admin"],json={**p,'lat':300}).status_code==422
-    assert c.post(path,headers=h["admin"],json={**p,'publish':'yes'}).status_code==422
-    r=c.post(path,headers=h["admin"],json=p).json()
-    assert not c.get('/plus/points').json()
-    url=path+'/'+str(r['id'])
-    data={**p,'publish':True,'revision':r['revision']}
-    assert c.patch(url,headers=h['admin'],json=data).status_code==200
-    assert c.patch(url,headers=h['admin'],json=data).status_code==409
-    record=c.get('/plus/points').json()[0]
-    assert record['address']==p['address'] and not {'revision','editor_id','request_id'} & set(record)
-    assert c.delete(url+'?revision=2',headers=h['admin']).status_code==200
-    assert not c.get('/plus/points').json()
-    c.post(path,headers=h["admin"],json={**p,'publish':True})
-    with m.SessionLocal() as db:
-        item=db.scalar(select(points.AidPoint).where(points.AidPoint.active.is_(True)))
-        item.confirmed_at=rooms.now()-timedelta(days=31);db.commit()
-    assert not c.get('/plus/points').json()
+def test_no_directory_endpoints_or_table(state):
+    c, h = state
+    assert 'rz_aid_points' not in m.Base.metadata.tables
+    assert c.get('/plus/points').status_code == 404
+    for method, url in [('GET', '/plus/admin/points'), ('POST', '/plus/admin/points'),
+                        ('PATCH', '/plus/admin/points/1'), ('DELETE', '/plus/admin/points/1')]:
+        assert c.request(method, url, headers=h['admin']).status_code == 404
+
+
+def test_request_map_without_directory(state):
+    c, h = state
+    html = c.get('/').text
+    js = c.get('/plus/static/plus.js').text
+    for marker in ('rzPublic', 'rzLayer', 'rzOpen', 'rzAllPoints', 'Пункти допомоги',
+                   'Керувати пунктами допомоги', '/plus/points', '/plus/admin/points', 'attachMap('):
+        assert marker not in html + js
+    assert 'data.points.forEach(addPoint)' in html
+    assert 'id="mapCategory"' in html and 'value="evacuation"' in html
+    for role in ('admin', 'v'):
+        assert c.get('/geography', headers=h[role]).status_code == 200
 
 
 def test_voice_private_single_use(state,monkeypatch):

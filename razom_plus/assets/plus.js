@@ -6,7 +6,6 @@
   const status = (node,text,bad=false) => { node.textContent=text;node.classList.toggle('rz-error',bad); };
   const languages = {uk:'Українська',en:'English',pl:'Polski'};
   const opts = lang => Object.keys(languages).map(k=>`<option value="${k}" ${k===lang?'selected':''}>${languages[k]}</option>`).join('');
-  const date = time => new Date(time).toLocaleDateString('uk-UA');
   const staff = () => me?.is_verified && ['volunteer','admin'].includes(me.role);
   const admin = () => me?.is_verified && me.role==='admin';
   const announce = (id,t,b) => status(el(id),t,b);
@@ -425,194 +424,24 @@
     }catch(e){status(box,e.message,true);}finally{submit.disabled=false;}
   };
 
-
-  // The same Leaflet container is used for the public directory and the staff overlay.
-  const map=el('geoMap'),anchor=el('geoSummary');
-  const home=el('home');
-  const strip=document.createElement('section');strip.className='rz-box rz-directory';
-  strip.innerHTML=`<div><div class="rz-tag">ПОРУЧ ІЗ ВАМИ</div><h3>Пункти допомоги</h3>
-    <p>Що можна отримати, куди прийти та коли працює пункт.</p></div>${btn('rzOpen','Відкрити мапу','rz-primary')}`;
-  const choices=home.querySelector('.choices');
-  if(choices)choices.after(strip);else home.append(strip);
-  document.body.insertAdjacentHTML('beforeend',`<dialog id="rzPublic" aria-labelledby="rzPublicTitle">
-    <div class="rz-between"><h2 id="rzPublicTitle">Пункти допомоги</h2>${btn('rzClose','Закрити')}</div>
-    <p class="rz-caption">Тільки опубліковані громадські пункти. Уточніть графік перед візитом.</p>
-    <div id="rzPublicBody"></div></dialog>`);
-  const toolbar=document.createElement('div');toolbar.className='rz-box rz-points';
-  toolbar.innerHTML=`<div class="rz-between"><label class="rz-check" id="rzLayerLabel"><input type="checkbox" checked id="rzLayer">Пункти допомоги</label>
-    <input type="search" class="rz-search" id="rzFind" placeholder="Місто, назва чи послуга" aria-label="Знайти пункт допомоги"></div>
-    <div id="rzPointState" class="rz-caption" role="status"></div></div>`;
-  const listing=document.createElement('div');listing.className='rz-list';
-  const manage=document.createElement('details');manage.className='rz-box rz-editor';manage.hidden=true;
-  const input=(key,label,max)=>`<label>${label}<input name="${key}" required minlength="2" maxlength="${max}"></label>`;
-  manage.innerHTML=`<summary>Керувати пунктами допомоги</summary>
-    <p>Вкажіть точку на мапі або впишіть координати. Публікуйте тільки відкриті для відвідувачів пункти з дозволом на розміщення. Житло заявників сюди не додавайте.</p>
-    <form id="rzEdit"><div class="rz-fields">${input('title','Назва пункту',120)}${input('city','Населений пункт',90)}
-    ${input('address','Публічна адреса',200)}${input('hours','Дні та години роботи',150)}
-    <label>Широта<input type="number" name="lat" min="-90" max="90" step="any" required></label>
-    <label>Довгота<input type="number" name="lng" min="-180" max="180" step="any" required></label></div>
-    <label>Що надають<textarea required name="services" minlength="2" maxlength="500" rows="2"></textarea></label>
-    <label class="rz-check"><input type="checkbox" name="publish">Інформацію перевірено. Опублікувати на 30 днів</label>
-    <p class="rz-caption">Без позначки запис зберігається як чернетка й не відображається публічно.</p>
-    <div class="rz-row"><button class="rz-btn rz-primary" type="submit">Зберегти пункт</button>${btn('rzNew','Очистити форму')}</div></form>
-    <div id="rzEditState" role="status"></div><div id="rzAllPoints"></div>`;
-  const dialog=el('rzPublic');
-  anchor.after(toolbar);map.after(listing);listing.after(manage);
-  const edit=el('rzEdit');
-  const find=el('rzFind'),layer=el('rzLayer');
-  let facilities=[],pins=new Map(),group=null,mapRef=null,seq=0,editing=null,tempMarker=null;
-  function pointBody(p){
-    return `<b>${esc(p.title)}</b><p>${esc(p.city)} · ${esc(p.address)}</p><p>${esc(p.hours)}</p>
-      <p>${esc(p.services)}</p><small>Перевірено ${date(p.confirmed_at)}</small>`;
-  }
-  function redraw(fit=false){
-    if(group)group.clearLayers();pins.clear();listing.replaceChildren();
-    find.disabled=!layer.checked;
-    if(!layer.checked){announce('rzPointState','Шар пунктів вимкнено.');return;}
-    const q=find.value.trim().toLowerCase();
-    const data=facilities.filter(p=>[p.city,p.title,p.address,p.services].join(' ').toLowerCase().includes(q));
-    announce('rzPointState',data.length?'Показано пунктів · '+data.length:facilities.length?'Змініть пошук.':'Підтверджених пунктів поки немає.');
-    for(const p of data){
-      const row=document.createElement('article');row.className='rz-item';
-      row.innerHTML=pointBody(p);
-      if(group && mapRef && mapRef===razomMap){
-        const coord=[p.lat,p.lng];
-        const icon=L.divIcon({className:'rz-pin',html:'<span aria-hidden="true">+</span>',iconSize:[30,30],iconAnchor:[15,15]});
-        const pin=L.marker(coord,{icon,title:p.title,alt:'Пункт допомоги',riseOnHover:true}).addTo(group);
-        pin.bindPopup(pointBody(p),{maxWidth:255});pins.set(p.id,pin);
-        const go=document.createElement('button');go.type='button';go.className='rz-link';go.textContent='Показати на мапі';
-        go.onclick=()=>{mapRef.setView(coord,16);pin.openPopup();map.scrollIntoView({block:'center',behavior:'smooth'});};
-        row.append(go);
-      }
-      translation(row,p.services);
-      listing.append(row);
-    }
-    if(fit&&data.length&&group&&mapRef===razomMap){
-      const locs=data.map(p=>[p.lat,p.lng]);
-      if(!dialog.open&&!q&&razomMapBounds)locs.push(...razomMapBounds);
-      mapRef.fitBounds(locs,{padding:[28,28],maxZoom:14});
-    }
-  }
-  function clearEdit(){
-    editing=null;edit.reset();if(tempMarker)tempMarker.remove();tempMarker=null;
-    edit.querySelector('[type=submit]').textContent='Зберегти пункт';announce('rzEditState','');
-  }
-  async function management(){
-    const box=el('rzAllPoints');
-    if(!admin()||dialog.open)return;
-    const actor=me;
-    try{
-      const items=await api('/plus/admin/points');
-      if(actor!==me||dialog.open)return;
-      box.replaceChildren();
-      for(const p of items){
-        const row=document.createElement('div');row.className='rz-item';
-        row.innerHTML=`<b>${esc(p.title)} · ${esc(p.city)}</b>
-        <p>${p.visible?'На мапі до '+date(p.expires_at):'Приховано або строк минув'}</p>
-        <div class="rz-row"><button type="button" class="rz-btn" data-edit>Редагувати</button>
-        ${p.visible?'<button type="button" class="rz-btn" data-hide>Приховати</button>':''}</div>`;
-        row.querySelector('[data-edit]').onclick=()=>{
-          clearEdit();editing=p;
-          for(const name of ['title','city','address','hours','services','lat','lng'])edit.elements[name].value=p[name];
-          edit.querySelector('[type=submit]').textContent='Оновити пункт';
-          announce('rzEditState','Для публікації повторно підтвердьте перевірку.');
-          edit.elements.title.focus();edit.scrollIntoView({block:'center'});
-        };
-        const hide=row.querySelector('[data-hide]');
-        if(hide)hide.onclick=async()=>{
-          if(!confirm('Приховати цей пункт з мапи?'))return;
-          try{await api('/plus/admin/points/'+p.id+'?revision='+p.revision,'DELETE');if(editing?.id===p.id)clearEdit();await reloadPoints();}
-          catch(e){notify(e.message,true);}
-        };
-        box.append(row);
-      }
-    }catch(e){status(box,e.message,true);}
-  }
-  async function reloadPoints(fit=false){
-    const n=++seq;announce('rzPointState','Завантаження пунктів…');
-    if(!dialog.open&&admin()&&manage.open)management();
-    try{
-      const pts=await api('/plus/points');if(seq!==n)return;
-      facilities=pts;redraw(fit);
-    }catch(e){if(n===seq){facilities=[];redraw();announce('rzPointState',e.message,true);}}
-  }
-  function attachMap(instance){
-    if(group)group.clearLayers();group=null;
-    mapRef=instance;
-    manage.hidden=dialog.open||!admin();
-    if(instance){
-      group=L.layerGroup().addTo(instance);
-      if(!dialog.open&&admin())instance.on('click',ev=>{
-        if(!manage.open||dialog.open||!admin())return;
-        edit.elements.lat.value=ev.latlng.lat.toFixed(6); edit.elements.lng.value=ev.latlng.lng.toFixed(6);
-        if(tempMarker)tempMarker.remove();
-        tempMarker=L.circleMarker(ev.latlng,{radius:9,color:'#855b1b',weight:3}).addTo(instance);
-        announce('rzEditState','Координати вибрано.');
-      });
-    }
-    reloadPoints(true);
-  }
-  edit.onsubmit=async e=>{
-    e.preventDefault();if(!admin())return;
-    const values=formData(edit);
-    const body={...values,lat:Number(values.lat),lng:Number(values.lng),publish:!!values.publish,revision:editing?.revision||0};
-    const submit=edit.querySelector('button');submit.disabled=true;
-    try{
-      await api('/plus/admin/points'+(editing?'/'+editing.id:''),editing?'PATCH':'POST',body);
-      clearEdit();layer.checked=true;find.value='';await reloadPoints(true);
-      announce('rzEditState',body.publish?'Пункт опубліковано.':'Чернетку збережено. Для публікації відкрийте редагування та поставте позначку.');
-    }catch(e){announce('rzEditState',e.message,true);}finally{submit.disabled=false;}
-  };
-  el('rzNew').onclick=clearEdit;
-  manage.ontoggle=()=>{if(manage.open)management();else if(tempMarker){tempMarker.remove();tempMarker=null;}};
-  layer.onchange=()=>redraw(true);
-  find.oninput=()=>redraw(true);
-  el('rzOpen').onclick=async()=>{
-    const turn=++razomGeoRun;
-    razomClearMap();group=null;mapRef=null;seq++;facilities=[];listing.replaceChildren();
-    el('rzPublicBody').append(toolbar,map,listing);
-    el('rzLayerLabel').hidden=true;
-    layer.checked=true;find.value='';find.disabled=false;
-    map.setAttribute('aria-label','Публічні пункти допомоги');
-    dialog.showModal();
-    try{
-      const leaflet=await razomLoadLeaflet();
-      if(turn!==razomGeoRun||!dialog.open)return;
-      razomMap=leaflet.map('geoMap',{scrollWheelZoom:false}).setView([49,31],6);
-      leaflet.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:18,attribution:'© <a href="https://www.openstreetmap.org/copyright" rel="noopener" target="_blank">OpenStreetMap</a>'}).addTo(razomMap);
-      attachMap(razomMap);
-      setTimeout(()=>razomMap?.invalidateSize(),140);
-    }catch{
-      if(!dialog.open)return;
-      map.textContent='Мапа недоступна. Перегляньте список пунктів.';attachMap(null);
-    }
-  };
-  el('rzClose').onclick=()=>dialog.close();
-  dialog.onclose=()=>{
-    seq++;razomGeoRun++;razomClearMap();group=null;mapRef=null;
-    el('rzLayerLabel').hidden=false;
-    map.setAttribute('aria-label','Карта звернень і публічних пунктів');
-    listing.replaceChildren();anchor.after(toolbar,map,listing);find.value='';
-    if(staff()&&!el('mapTab').classList.contains('hidden'))razomLoadGeography();
-  };
   const originalView=showView;
   showView=function(id){
     if(id!=='track'){stopRooms('guest');el('trackResult').replaceChildren();el('trackForm').reset();}
     if(id!=='help' && (recorder||recordingStream||clip||ticket||el('rzRec').disabled))clearVoice();
     originalView(id);
-    if(id==='dashboard'){el('rzLangChoice').hidden=el('rzPlanner').hidden=!staff();el('rzChecks').hidden=!admin();manage.hidden=!admin();}
+    if(id==='dashboard'){el('rzLangChoice').hidden=el('rzPlanner').hidden=!staff();el('rzChecks').hidden=!admin();}
   };
   const originalClear=clearSensitive;
   clearSensitive=function(){
-    stopRooms();unload();seq++;mapRef=null;group=null;facilities=[];pins.clear();
-    for(const id of ['rzPlan','rzAnswers','rzAllPoints','geoSummary','trackResult','receiptId','receiptCode'])el(id).replaceChildren();
+    stopRooms();unload();
+    for(const id of ['rzPlan','rzAnswers','geoSummary','trackResult','receiptId','receiptCode'])el(id).replaceChildren();
     el('rzAsk').reset();el('trackForm').reset();el('rzLangChoice').hidden=el('rzPlanner').hidden=true;el('rzAuto').value='';
-    receipt=null;listing.replaceChildren();clearEdit();manage.open=false;manage.hidden=true;
+    receipt=null;
     originalClear();
   };
   const detailOriginal=showDetail;
   showDetail=async function(id){const owner=me;await detailOriginal(id);if(!owner||me!==owner){el('requestDetail').replaceChildren();stopRooms('member');}};
   el('navLogout').addEventListener('click',()=>{clearVoice();el('helpForm').reset();});
   if(me){el('rzLangChoice').hidden=el('rzPlanner').hidden=!staff();el('rzChecks').hidden=!admin();}
-  window.RazomPlus={attachMap,fit:()=>{if(!dialog.open&&group&&mapRef===razomMap&&facilities.length)redraw(true);},tracking,detail,reviews,translation};
+  window.RazomPlus={tracking,detail,reviews,translation};
 })();

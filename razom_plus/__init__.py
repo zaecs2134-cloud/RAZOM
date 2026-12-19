@@ -3,10 +3,10 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 from main import app
-from . import rooms, points, assistant, voice
+from . import rooms, assistant, voice
 
 router = APIRouter(prefix="/plus")
-for component in (rooms, points, assistant, voice):
+for component in (rooms, assistant, voice):
     router.include_router(component.router)
 
 FILES = {"plus.js", "plus.css", "worker.js", "transformers.min.js", "leaflet.js",
