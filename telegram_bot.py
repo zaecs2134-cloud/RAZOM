@@ -121,6 +121,7 @@ def notify_volunteers_visible(request_id: int) -> None:
 
 # ------------------------------------------------------------------- команди ---
 HELP_TEXT = (
+    "/voice  Голосова заявка до 30 секунд\n"
     "Я бот платформи «Разом».\n"
     "/queue — найкритичніші заявки\n"
     "/new — найновіші заявки\n"
@@ -181,6 +182,10 @@ def handle_update(update: dict) -> None:
     msg = update.get("message") or {}
     text = (msg.get("text") or "").strip()
     chat = msg.get("chat") or {}
+    if chat.get("type") == "private" and (msg.get("voice") or text.split("@")[0] == "/voice"):
+        from razom_plus.voice import receive
+        receive(msg)
+        return
     if not text or chat.get("type") != "private":  # лише особисті чати
         return
     chat_id = str(chat["id"])

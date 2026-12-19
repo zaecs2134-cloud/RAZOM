@@ -210,6 +210,37 @@ def geography(user: CurrentUser, db: Db):
     }
 
 
+# RAZOM 3.3: verified volunteer map
+@router.get("/geography")
+def volunteer_geography(user: CurrentUser, db: Db):
+    """Only role-visible open requests, aggregated at settlement centres."""
+    require(user, Role.admin, Role.volunteer, verified=True)
+    if user.role == Role.admin.value:
+        return geography(user, db)
+    from main import visible_requests
+    items = visible_requests(user, db)
+    per_city = defaultdict(lambda: {"requests": 0, "resources": 0,
+                                    "evacuation_requests": 0, "evacuation_request_ids": []})
+    for item in items:
+        if item.status not in (RequestStatus.new.value, RequestStatus.assigned.value):
+            continue
+        counts = per_city[city_key(item.city)]
+        counts["requests"] += 1
+        if item.category == "evacuation":
+            counts["evacuation_requests"] += 1
+    points, missing = [], []
+    for city, counts in sorted(per_city.items()):
+        coords = location(city)
+        if coords:
+            points.append({"city": city, **counts, "lat": coords[0], "lng": coords[1]})
+        else:
+            # Unknown free-text settlement fields are not transmitted to a geocoder.
+            missing.append(counts)
+    return {"points": points, "unmapped": missing, "truncated": len(items) >= 500,
+            "note": "Мапа показує лише доступні вам заявки на рівні населених пунктів. "
+                    "Невідомі населені пункти доступні у списку заявок."}
+
+
 _CATEGORY_RESOURCE = {"food": "food", "medicine": "medicine", "evacuation": "transport", "other": "other"}
 
 

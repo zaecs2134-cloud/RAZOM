@@ -1,4 +1,4 @@
-﻿"""Volunteer coordination platform — educational FastAPI MVP.
+"""Volunteer coordination platform — educational FastAPI MVP.
 
 Run: uvicorn main:app --reload
 API docs: http://127.0.0.1:8000/docs
@@ -201,6 +201,9 @@ class HelpCreate(BaseModel):
     vulnerable_people: bool = False
 
 
+from pydantic import model_validator
+
+
 class GuestSubmit(BaseModel):
     """Guest form with an optional address; never published on the map."""
     category: Category
@@ -208,7 +211,18 @@ class GuestSubmit(BaseModel):
     # RAZOM 2.6: guest address (optional, kept in the existing private column).
     address: str = Field(default="", max_length=250)
     description: str = Field(min_length=10, max_length=2000)
-    phone: str = Field(min_length=7, max_length=30, pattern=r"^[+0-9() .\-]+$")
+    chat_only: bool = Field(default=False, strict=True)
+    phone: str = Field(default="", max_length=30, pattern=r"^[+0-9() .\-]*$")
+
+    @model_validator(mode="after")
+    def check_channel(self):
+        if self.chat_only:
+            self.address = ""
+            self.phone = ""
+        elif sum(c.isdigit() for c in self.phone) < 7:
+            raise ValueError("Введіть телефон або оберіть чат.")
+        return self
+
     people_count: int = Field(ge=1, le=100)
     urgency: int = Field(default=3, ge=1, le=5)
     vulnerable_people: bool = False
@@ -474,7 +488,7 @@ def submit_guest_request(payload: GuestSubmit, request: Request, db: Db, backgro
     item = HelpRequest(
         applicant_id=guest_user.id, title=titles[payload.category.value],
         description=payload.description.strip(), city=payload.city.strip(),
-        address=payload.address.strip() or "Уточнюється після зв'язку", phone=payload.phone.strip(),
+        address=payload.address.strip() or "Уточнюється після зв'язку", phone=("Зв’язок у чаті" if payload.chat_only else payload.phone.strip()),
         category=payload.category.value, urgency=payload.urgency,
         people_count=payload.people_count, vulnerable_people=payload.vulnerable_people,
         status=RequestStatus.new.value,
@@ -638,7 +652,7 @@ def visible_requests(user: User, db: Session, city: str | None = None,
         stmt = stmt.where(HelpRequest.category == category.value)
     if status_filter:
         stmt = stmt.where(HelpRequest.status == status_filter.value)
-    elif user.role == Role.volunteer.value:
+    if user.role == Role.volunteer.value:
         stmt = stmt.where(
             (HelpRequest.status == RequestStatus.new.value) |
             (HelpRequest.assigned_volunteer_id == user.id)
@@ -897,3 +911,7 @@ def analytics(user: CurrentUser, db: Db):
 # Додаткові функції RAZOM 2.5: зберігаємо поточні маршрути і Telegram webhook.
 import razom_features
 app.include_router(razom_features.router)
+
+# RAZOM 4.0 extension
+import razom_plus
+app.include_router(razom_plus.router)
