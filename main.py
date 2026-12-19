@@ -153,6 +153,18 @@ class AdminApplication(Base):
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class PublicAdminApplication(Base):
+    __tablename__ = "rz_public_admin_applications"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    full_name: Mapped[str] = mapped_column(String(100))
+    email: Mapped[str] = mapped_column(String(255), index=True)
+    motivation: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    decided_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class TelegramLinkCode(Base):
     """Одноразовий код прив'язки Telegram-чату до акаунта (зберігається лише SHA-256)."""
     __tablename__ = "telegram_link_codes"
@@ -920,6 +932,86 @@ def allocate_resource(resource_id: int, payload: AllocationIn, user: CurrentUser
     db.refresh(allocation)
     return {"allocation_id": allocation.id, "quantity": allocation.quantity,
             "request_id": item.id, "resource_id": resource.id}
+
+
+class PublicAdminApplicationIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    full_name: str = Field(min_length=2, max_length=100)
+    email: EmailStr
+    motivation: str = Field(min_length=20, max_length=1500)
+    consent: bool
+    website: str = Field(default="", max_length=100)
+
+    @field_validator("consent")
+    @classmethod
+    def consent_required(cls, value):
+        if not value:
+            raise ValueError("Потрібна згода на обробку даних")
+        return value
+
+
+@app.post("/public/admin-applications", status_code=201)
+def public_admin_application(payload: PublicAdminApplicationIn, request: Request, db: Db,
+                             background_tasks: BackgroundTasks):
+    if payload.website:
+        raise HTTPException(422, "Заявка не пройшла перевірку")
+    _limit_anonymous(request, "public_admin_applications", max_calls=3, seconds=3600)
+    item = PublicAdminApplication(full_name=payload.full_name, email=str(payload.email).lower(),
+                                  motivation=payload.motivation, status="pending")
+    db.add(item)
+    db.commit()
+    db.refresh(item)
+    background_tasks.add_task(telegram_bot.notify_admin_application, item.id)
+    return {"id": item.id, "status": "pending"}
+
+
+@app.get("/admin/public-admin-applications")
+def list_public_admin_applications(user: CurrentUser, db: Db):
+    require(user, Role.admin)
+    if not user.is_verified:
+        raise HTTPException(403, "Потрібен підтверджений адміністратор")
+    rows = db.scalars(select(PublicAdminApplication).where(
+        PublicAdminApplication.status == "pending").order_by(PublicAdminApplication.id.desc()).limit(200)).all()
+    result = []
+    for item in rows:
+        candidate = db.scalar(select(User).where(User.email == item.email))
+        match = bool(candidate and candidate.role == Role.volunteer.value and candidate.is_verified)
+        result.append({"id": item.id, "full_name": item.full_name, "email": item.email,
+                       "motivation": item.motivation, "verified_volunteer": match,
+                       "account_name": candidate.full_name if match else None})
+    return result
+
+
+@app.post("/admin/public-admin-applications/{application_id}/{decision}")
+def decide_public_admin_application(application_id: int, decision: str, user: CurrentUser, db: Db):
+    require(user, Role.admin)
+    if not user.is_verified:
+        raise HTTPException(403, "Потрібен підтверджений адміністратор")
+    if decision not in ("approve", "reject"):
+        raise HTTPException(422, "Невідоме рішення")
+    item = db.get(PublicAdminApplication, application_id)
+    if not item:
+        raise HTTPException(404, "Заявку не знайдено")
+    if item.status != "pending":
+        raise HTTPException(409, "Цю заявку вже розглянуто")
+    candidate = db.scalar(select(User).where(User.email == item.email))
+    if decision == "approve" and (not candidate or candidate.role != Role.volunteer.value or not candidate.is_verified):
+        raise HTTPException(409, "Потрібен підтверджений акаунт волонтера з цією поштою")
+    now = datetime.now(timezone.utc)
+    changed = db.execute(update(PublicAdminApplication).where(
+        PublicAdminApplication.id == application_id, PublicAdminApplication.status == "pending"
+    ).values(status="approved" if decision == "approve" else "rejected", decided_at=now, decided_by=user.id))
+    if changed.rowcount != 1:
+        db.rollback()
+        raise HTTPException(409, "Цю заявку вже розглянуто")
+    if decision == "approve":
+        promoted = db.execute(update(User).where(User.id == candidate.id,
+            User.role == Role.volunteer.value, User.is_verified.is_(True)).values(role=Role.admin.value))
+        if promoted.rowcount != 1:
+            db.rollback()
+            raise HTTPException(409, "Потрібен підтверджений волонтер")
+    db.commit()
+    return {"status": "approved" if decision == "approve" else "rejected"}
 
 
 class AdminApplicationIn(BaseModel):
