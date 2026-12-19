@@ -42,7 +42,7 @@ def state(monkeypatch):
 
 
 def guest(c,**args):
-    data=dict(city="Бровари",category="food",description="Вигаданий опис без контактів",
+    data=dict(city="Бровари",category="food",description="Вигаданий опис без контактів https://example.org",
               consent=True,people_count=3,chat_only=True)
     return c.post("/public/requests",json={**data,**args})
 

@@ -3,7 +3,7 @@ import main
 
 def test_volunteer_geography_permissions(client_db):
     client, sessions, admin_id, admin, volunteer = client_db
-    created = client.post('/public/requests', json=payload()).json()
+    created = client.post('/public/requests', json=payload(description='Вигаданий запит https://example.org')).json()
     assert client.get('/geography').status_code == 401
     before = client.get('/geography', headers=volunteer)
     assert before.status_code == 200

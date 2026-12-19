@@ -165,7 +165,7 @@ def test_guest_submission_status_and_admin_review(setup):
     c, sessions = setup
     # A visitor can submit without authentication but cannot see private details.
     payload = {"category":"food", "city":"Львів",
-        "description":"Вигаданий запит на продукти для тестування",
+        "description":"Вигаданий запит на продукти для тестування https://example.org",
         "phone":"+380000000000", "people_count":4, "urgency":3,
         "vulnerable_people":False, "consent":True}
     resp = c.post('/public/requests', json=payload)

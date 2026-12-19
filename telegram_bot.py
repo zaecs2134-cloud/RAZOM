@@ -92,9 +92,24 @@ def notify_admins_new(request_id: int) -> None:
             return
         chats = db.scalars(m.select(m.User.telegram_chat_id).where(
             m.User.role == m.Role.admin.value, m.User.telegram_chat_id.is_not(None))).all()
-        text = "🆕 Нова заявка, потрібна перевірка\n" + request_line(item)
+        receipt = db.scalar(m.select(m.GuestReceipt).where(m.GuestReceipt.request_id == item.id))
+        state = "потребує перевірки" if receipt and receipt.reviewed_at is None else "відкрита волонтерам"
+        text = f"🆕 Нова заявка, {state}\n" + request_line(item)
     for chat in chats:
         send_message(chat, text, request_link(request_id))
+
+
+def notify_admin_application(application_id: int) -> None:
+    """The notice contains no personal or application text."""
+    if not enabled():
+        return
+    m = _app()
+    with m.SessionLocal() as db:
+        chats = db.scalars(m.select(m.User.telegram_chat_id).where(
+            m.User.role == m.Role.admin.value, m.User.is_verified.is_(True),
+            m.User.telegram_chat_id.is_not(None))).all()
+    for chat in chats:
+        send_message(chat, f"Нова заявка на роль адміністратора №{application_id}. Перегляньте її в кабінеті.", SITE_URL)
 
 
 def notify_volunteers_visible(request_id: int) -> None:

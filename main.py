@@ -6,6 +6,8 @@ API docs: http://127.0.0.1:8000/docs
 from __future__ import annotations
 
 import logging
+import re
+import unicodedata
 import os
 import secrets
 import hashlib
@@ -29,7 +31,7 @@ from fastapi.responses import FileResponse
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 from sqlalchemy import (
-    Boolean, CheckConstraint, DateTime, ForeignKey, Integer, String, Text,
+    Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, text,
     create_engine, func, select, update,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
@@ -126,6 +128,29 @@ class GuestReceipt(Base):
     token_sha256: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class GuestScreening(Base):
+    __tablename__ = "rz_guest_screenings"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    request_id: Mapped[int] = mapped_column(ForeignKey("help_requests.id"), unique=True, index=True)
+    outcome: Mapped[str] = mapped_column(String(20))
+    reason: Mapped[str] = mapped_column(String(120))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class AdminApplication(Base):
+    __tablename__ = "rz_admin_applications"
+    __table_args__ = (Index("uq_rz_admin_application_pending", "user_id", unique=True,
+                            postgresql_where=text("status = 'pending'"),
+                            sqlite_where=text("status = 'pending'")),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    motivation: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    decided_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class TelegramLinkCode(Base):
@@ -270,7 +295,8 @@ class RequestPublic(BaseModel):
     priority_tier: str = "normal"       # critical | high | normal | can_wait
     priority_reasons: list[str] = []    # пояснення, чому така оцінка
     priority_source: str = "rules"     # gemini | rules
-    needs_review: bool = False          # гостьова заявка ще не перевірена адміном
+    needs_review: bool = False          # очікує ручної перевірки
+    screening_reason: str | None = None
     created_at: datetime
 
 
@@ -476,6 +502,28 @@ def _system_guest(db: Session) -> User:
     return user
 
 
+def _screen_guest(payload: GuestSubmit, db: Session) -> tuple[bool, str]:
+    """Flag obvious spam and exact duplicates, never assess truth or urgency."""
+    text = unicodedata.normalize("NFKC", payload.description).strip()
+    city = unicodedata.normalize("NFKC", payload.city).strip()
+    normalized = " ".join(text.casefold().split())
+    if len(text) < 10 or len(city) < 2 or len(re.findall(r"[^\W\d_]", text, re.UNICODE)) < 5:
+        return False, "Потрібно уточнити опис або населений пункт"
+    if re.search(r"(?:https?://|www\.)", text, re.I) or re.search(r"(.)\1{9,}", text):
+        return False, "Посилання або повторювані символи"
+    since = datetime.now(timezone.utc) - timedelta(hours=24)
+    candidates = db.scalars(select(HelpRequest).where(
+        HelpRequest.category == payload.category.value,
+        HelpRequest.created_at >= since,
+        HelpRequest.status.in_([RequestStatus.new.value, RequestStatus.assigned.value]),
+    ).order_by(HelpRequest.created_at.desc()).limit(200)).all()
+    for candidate in candidates:
+        same_city = unicodedata.normalize("NFKC", candidate.city).strip().casefold() == city.casefold()
+        if same_city and " ".join(unicodedata.normalize("NFKC", candidate.description).casefold().split()) == normalized:
+            return False, "Можливий повтор заявки"
+    return True, "Автоматична перевірка формату"
+
+
 @app.post("/public/requests", response_model=GuestCreated, status_code=201)
 def submit_guest_request(payload: GuestSubmit, request: Request, db: Db, background_tasks: BackgroundTasks):
     """Anonymous *demo* intake: no authenticated user and no verified phone yet."""
@@ -483,6 +531,7 @@ def submit_guest_request(payload: GuestSubmit, request: Request, db: Db, backgro
         raise HTTPException(422, "Заявка не пройшла перевірку")
     _limit_anonymous(request, "submit", max_calls=4, seconds=3600)
     guest_user = _system_guest(db)
+    auto_open, screen_reason = _screen_guest(payload, db)
     titles = {"food": "Потрібні продукти", "medicine": "Потрібні медикаменти",
               "evacuation": "Потрібна евакуація", "other": "Потрібна допомога"}
     item = HelpRequest(
@@ -497,10 +546,15 @@ def submit_guest_request(payload: GuestSubmit, request: Request, db: Db, backgro
     db.add(item)
     db.flush()
     db.add(GuestReceipt(request_id=item.id,
-                        token_sha256=hashlib.sha256(token.encode()).hexdigest()))
+                        token_sha256=hashlib.sha256(token.encode()).hexdigest(),
+                        reviewed_at=datetime.now(timezone.utc) if auto_open else None))
+    db.add(GuestScreening(request_id=item.id,
+                          outcome="auto_open" if auto_open else "needs_review", reason=screen_reason))
     db.commit()
     db.refresh(item)
     background_tasks.add_task(telegram_bot.notify_admins_new, item.id)
+    if auto_open:
+        background_tasks.add_task(telegram_bot.notify_volunteers_visible, item.id)
     return GuestCreated(request_id=item.id, tracking_code=token)
 
 
@@ -528,7 +582,9 @@ def pending_guest_requests(user: CurrentUser, db: Db):
     pending_ids = select(GuestReceipt.request_id).where(GuestReceipt.reviewed_at.is_(None))
     items = db.scalars(select(HelpRequest).where(HelpRequest.id.in_(pending_ids))
                        .order_by(HelpRequest.created_at).limit(200)).all()
-    return [public_request(item, needs_review=True) for item in items]
+    reasons = dict(db.execute(select(GuestScreening.request_id, GuestScreening.reason).where(
+        GuestScreening.request_id.in_([item.id for item in items]))).all())
+    return [public_request(item, needs_review=True).model_copy(update={"screening_reason": reasons.get(item.id)}) for item in items]
 
 
 @app.patch("/admin/guest-requests/{request_id}/review")
@@ -864,6 +920,82 @@ def allocate_resource(resource_id: int, payload: AllocationIn, user: CurrentUser
     db.refresh(allocation)
     return {"allocation_id": allocation.id, "quantity": allocation.quantity,
             "request_id": item.id, "resource_id": resource.id}
+
+
+class AdminApplicationIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    motivation: str = Field(min_length=20, max_length=1500)
+
+
+@app.post("/me/admin-application", status_code=201)
+def submit_admin_application(payload: AdminApplicationIn, request: Request, user: CurrentUser,
+                             db: Db, background_tasks: BackgroundTasks):
+    require(user, Role.volunteer)
+    _limit_anonymous(request, "admin_applications", max_calls=10, seconds=3600)
+    _limit_anonymous(request, f"admin_application_{user.id}", max_calls=3, seconds=86400)
+    if db.scalar(select(AdminApplication.id).where(
+        AdminApplication.user_id == user.id, AdminApplication.status == "pending")):
+        raise HTTPException(409, "Ваша заявка вже очікує розгляду")
+    application = AdminApplication(user_id=user.id, motivation=payload.motivation, status="pending")
+    db.add(application)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Ваша заявка вже очікує розгляду")
+    db.refresh(application)
+    background_tasks.add_task(telegram_bot.notify_admin_application, application.id)
+    return {"id": application.id, "status": "pending"}
+
+
+@app.get("/me/admin-application")
+def my_admin_application(user: CurrentUser, db: Db):
+    require(user, Role.volunteer)
+    item = db.scalar(select(AdminApplication).where(AdminApplication.user_id == user.id)
+                     .order_by(AdminApplication.id.desc()).limit(1))
+    return {"status": item.status if item else None}
+
+
+@app.get("/admin/admin-applications")
+def list_admin_applications(user: CurrentUser, db: Db):
+    require(user, Role.admin)
+    if not user.is_verified:
+        raise HTTPException(403, "Потрібен підтверджений адміністратор")
+    rows = db.execute(select(AdminApplication, User).join(User, User.id == AdminApplication.user_id)
+                      .where(AdminApplication.status == "pending")
+                      .order_by(AdminApplication.id.desc()).limit(200)).all()
+    return [{"id": a.id, "name": u.full_name, "email": u.email, "motivation": a.motivation,
+             "is_verified": u.is_verified} for a, u in rows]
+
+
+@app.post("/admin/admin-applications/{application_id}/{decision}")
+def decide_admin_application(application_id: int, decision: str, user: CurrentUser, db: Db):
+    require(user, Role.admin)
+    if not user.is_verified:
+        raise HTTPException(403, "Потрібен підтверджений адміністратор")
+    if decision not in ("approve", "reject"):
+        raise HTTPException(422, "Невідоме рішення")
+    application = db.get(AdminApplication, application_id)
+    if application is None:
+        raise HTTPException(404, "Заявку не знайдено")
+    candidate = db.get(User, application.user_id)
+    if decision == "approve" and (candidate is None or candidate.role != Role.volunteer.value or not candidate.is_verified):
+        raise HTTPException(409, "Спершу підтвердьте волонтера")
+    now = datetime.now(timezone.utc)
+    changed = db.execute(update(AdminApplication).where(
+        AdminApplication.id == application_id, AdminApplication.status == "pending"
+    ).values(status="approved" if decision == "approve" else "rejected", decided_at=now, decided_by=user.id))
+    if changed.rowcount != 1:
+        db.rollback()
+        raise HTTPException(409, "Цю заявку вже розглянуто")
+    if decision == "approve":
+        promoted = db.execute(update(User).where(User.id == application.user_id,
+            User.role == Role.volunteer.value, User.is_verified.is_(True)).values(role=Role.admin.value))
+        if promoted.rowcount != 1:
+            db.rollback()
+            raise HTTPException(409, "Потрібен підтверджений волонтер")
+    db.commit()
+    return {"status": "approved" if decision == "approve" else "rejected"}
 
 
 @app.patch("/admin/users/{user_id}/verify", response_model=UserOut)
