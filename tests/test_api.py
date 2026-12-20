@@ -156,7 +156,7 @@ def test_frontend_and_health(setup):
     home = c.get("/")
     assert home.status_code == 200
     assert "разом" in home.text
-    assert "Створити заявку" in home.text
+    assert "Подати заявку" in home.text
     assert c.get("/health").json() == {"status": "ok"}
     assert c.get("/openapi.json").status_code == 200
 
