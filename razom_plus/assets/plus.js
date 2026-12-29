@@ -10,86 +10,188 @@
   const admin = () => me?.is_verified && me.role==='admin';
   const announce = (id,t,b) => status(el(id),t,b);
   const btn = (id,txt,variant='') => `<button type="button" class="rz-btn ${variant}" id="${id}">${txt}</button>`;
-  const langGuess = s => /[а-яїєіґ]/i.test(s)?'uk':/[ąęłśźżóńć]|\b(proszę|jest|potrzebujemy|dla|woda|pomocy|leki|dzieci)\b/i.test(s)?'pl':'en';
+  // Latin text without diacritics is common in short Polish messages.
+  function langGuess(text){
+    const s=text.normalize('NFC').toLowerCase();
+    if (/[а-яїєіґ]/.test(s))return 'uk';
+    if (/[ąęłśźżóńć]/.test(s))return 'pl';
+    return /\b(?:pomoc\w*|pomoz\w*|potrzeb\w*|prosze|prosimy|szukam\w*|brakuje|wod[aye]|jedzeni\w*|zywnosc\w*|zywnosci\w*|lek[iu]|lekow|dziec\w*|ewakuac\w*|dziekuje|dziekujemy|witam|dobry|jest\w*|dla|mamy|mam|jutro|dzisiaj|gdzie|kiedy|czy|osob\w*|dostaw\w*|mog[eal]|prosba|piln\w*|adres)\b/.test(s)?'pl':'en';
+  }
   const changed = n => {n.dispatchEvent(new Event('input',{bubbles:true}));n.dispatchEvent(new Event('change',{bubbles:true}));};
-  let worker, running=false, idleTimer, terminateCall;
+  let worker,workerKey='',idleTimer,terminateCall;
+  const stopError=()=>new DOMException('Переклад зупинено.','AbortError');
   function unload(){
     terminateCall?.();
-    worker?.terminate();worker=null;clearTimeout(idleTimer);
+    worker?.terminate();worker=null;workerKey='';clearTimeout(idleTimer);
   }
-  function machine(job,report){
-    if (running) return Promise.reject(Error('Інше завдання ще виконується. Зачекайте.'));
+  // Keep at most one model resident. Close the old pair before loading a new one.
+  function machine(job,report,signal){
+    if(signal?.aborted)return Promise.reject(stopError());
+    if(terminateCall)return Promise.reject(Error('Зачекайте, поки завершиться попереднє завдання.'));
+    const small=job.kind==='local';
+    const speech=job.kind==='speech';
+    const key=small?job.from+job.to:'transformers';
+    if(key!==workerKey)unload();
     clearTimeout(idleTimer);
     return new Promise((resolve,reject)=>{
-      worker ||= new Worker('/plus/static/worker.js',{type:'module'});
-      running=true;
-      const fail=()=>finish('',true);
-      const finish=(out,bad=false)=>{
-        if(!running)return;
-        clearTimeout(timer); running=false;terminateCall=null;
-        if(bad){worker.terminate();worker=null;reject(Error('Модель не завантажилась або пристрою бракує пам’яті. Перевірте інтернет чи введіть текст самостійно.'));}
+      const task=worker||=small?new Worker('/plus/static/translation.js?v=402'):
+        new Worker('/plus/static/worker.js',{type:'module'});
+      workerKey=key;
+      let timer,finished=false;
+      const finish=(out,error)=>{
+        if(finished)return;
+        finished=true;
+        clearTimeout(timer);
+        task.onmessage=task.onerror=task.onmessageerror=null;
+        signal?.removeEventListener('abort',cancel);
+        terminateCall=null;
+        if(error){unload();reject(error);}
         else{idleTimer=setTimeout(unload,120000);resolve(out);}
       };
-      terminateCall=fail;
-      let timer=setTimeout(fail,240000);
-      worker.onmessage=({data})=>{
-        if(data.failed)return fail();
-        if('result' in data)return finish(data.result);
-        if(data.phase==='run')report('Опрацьовую на пристрої…');
-        if(data.phase==='model')report('Завантаження моделі · '+data.done+' МБ'+(data.total?' із '+data.total+' МБ':''));
+      const cancel=()=>finish('',stopError());
+      const fail=(reason='')=>{
+        const msg=speech?'Не вдалося завантажити голосову модель. Перевірте інтернет або введіть текст вручну.':
+          reason==='network'?'Не вдалося завантажити мовний пакет. Перевірте інтернет і повторіть спробу.':
+          reason==='integrity'?'Мовний пакет завантажився з помилкою. Завантажте його ще раз.':
+          reason==='empty'?'Перекладач не повернув тексту. Перевірте мову оригіналу.':
+          'Не вдалося запустити перекладач. Оновіть браузер або спробуйте ще раз.';
+        const error=Error(msg);error.canRetry=!speech;
+        finish('',error);
       };
-      worker.onerror=fail;
-      worker.postMessage(job,job.samples?[job.samples.buffer]:[]);
+      const arm=()=>{clearTimeout(timer);timer=setTimeout(()=>fail('network'),120000);};
+      terminateCall=cancel;
+      signal?.addEventListener('abort',cancel,{once:true});
+      arm();
+      task.onmessage=({data})=>{
+        if(data.failed)return fail(data.reason);
+        if('result' in data)return finish(data.result);
+        arm();
+        if(data.phase==='run')report(speech?'Опрацьовую на пристрої…':'Перекладаю на пристрої…');
+        if(data.phase==='model')report('Підготовка моделі · '+data.done+' МБ'+(data.total?' із '+data.total+' МБ':''));
+      };
+      task.onerror=task.onmessageerror=()=>fail();
+      try{task.postMessage(job,job.samples?[job.samples.buffer]:[]);}catch{fail();}
     });
   }
-  const modelOK = new Set();
-  async function translate(text,from,to,report){
-    if(from===to)return text;
-    if('Translator' in window){
-      const o={sourceLanguage:from,targetLanguage:to};
-      try{
-        const availability=await Translator.availability(o);
-        if(availability==='available'||(['downloadable','downloading'].includes(availability)&&
-           confirm('Завантажити мовний пакет браузера для перекладу на цьому пристрої?'))){
-          report('Готую мовний пакет браузера…');
-          const t=await Translator.create(o);
-          try{return await t.translate(text);}finally{t.destroy();}
-        }
-      }catch{}
-    }
-    const key=[from,to].includes('pl')?'multi':from+to;
-    if(!modelOK.has(key)){
-      const size=key==='multi'?'понад 500 МБ':'понад 70 МБ';
-      if(!confirm('Модель перекладу працює на пристрої. Перше завантаження може зайняти '+size+'. Рекомендуємо Wi-Fi. Продовжити?'))return '';
-      modelOK.add(key);
-    }
-    report('Готую перекладач…');
-    return await machine({kind:'translate',text,from,to},report);
+
+  function packSize(from,to){
+    if(from==='uk'&&to==='en')return 21;
+    if(from==='uk'&&to==='pl')return 46;
+    if(from==='pl'&&to==='uk')return 56;
+    return 31;
   }
-  function translation(parent, text, defaultTo, auto=false){
-    if(!text)return;
+  async function nativeTranslation(text,from,to,signal){
+    if(!window.Translator)return '';
+    const options={sourceLanguage:from,targetLanguage:to};
+    // Only use a ready browser pack. An uninstalled pack can require another large download.
+    let translator,timer;
+    const guard=(fn,ms=12000)=>new Promise((resolve,reject)=>{
+      timer=setTimeout(()=>reject(Error('timeout')),ms);
+      Promise.resolve().then(fn).then(resolve,reject);
+    }).finally(()=>clearTimeout(timer));
+    try{
+      if(await guard(()=>Translator.availability(options),1200)!=='available'||signal.aborted)return '';
+      const pending=Translator.create({...options,signal});
+      try{translator=await guard(()=>pending,4000);}
+      catch{Promise.resolve(pending).then(t=>t?.destroy()).catch(()=>{});return '';}
+      if(!signal.aborted)return (await guard(()=>translator.translate(text,{signal}))).trim();
+    }catch{}finally{try{translator?.destroy();}catch{}}
+    return '';
+  }
+  const unchanged=(source,result)=>source.trim().toLowerCase()===result.trim().toLowerCase();
+  function stopTranslations(root){
+    root?.querySelectorAll('.rz-translate').forEach(n=>n.dispatchEvent(new Event('rz-stop')));
+  }
+  function translation(parent,text,defaultTo,auto=false){
+    if(!text?.trim())return;
     const from=langGuess(text);
+    const target=defaultTo&&defaultTo!==from?defaultTo:(from==='uk'?'en':'uk');
     const block=document.createElement('details');block.className='rz-translate';
-    const target=defaultTo|| (from==='uk'?'en':'uk');
     block.innerHTML=`<summary>Перекласти · Translate · Przetłumacz</summary>
-      <div class="rz-row"><select aria-label="Мова оригіналу">${opts(from)}</select><span>→</span>
-      <select aria-label="Мова перекладу">${opts(target)}</select>
-      <button type="button" class="rz-btn">Перекласти</button></div>
-      <div class="rz-output" aria-live="polite"></div>`;
+      <div class="rz-output" role="status" aria-live="polite"></div>
+      <div class="rz-langs">
+        <label>Мова оригіналу<select aria-label="Мова оригіналу">${opts(from)}</select></label>
+        <label>Мова перекладу<select aria-label="Мова перекладу">${opts(target)}</select></label>
+      </div>
+      <div class="rz-caption" data-size></div>
+      <div class="rz-row"><button type="button" class="rz-btn rz-primary">Перекласти</button>
+        <button type="button" class="rz-link" data-backup hidden>Резервний переклад</button>
+      </div>`;
     parent.appendChild(block);
-    const action=block.querySelector('button'),output=block.querySelector('.rz-output');
+    const [action,backup]=block.querySelectorAll('button');
     const [src,dst]=block.querySelectorAll('select');
-    src.onchange=dst.onchange=()=>output.textContent='';
-    action.onclick=async()=>{
-      action.disabled=src.disabled=dst.disabled=true;
+    const output=block.querySelector('.rz-output'),note=block.querySelector('[data-size]');
+    let controller=null;
+    const report=(t,bad=false)=>{output.lang='uk';status(output,t,bad);};
+    function reset(){
+      controller?.abort();controller=null;
+      backup.hidden=true;
+      action.textContent='Перекласти';
+      action.disabled=src.value===dst.value;
+      report(action.disabled?'Виберіть дві різні мови.':'',action.disabled);
+      note.textContent=action.disabled?'':`Переклад на пристрої. Перше завантаження до ${packSize(src.value,dst.value)} МБ.`;
+    }
+    async function start(legacy=false){
+      if(controller){reset();report('Переклад зупинено.');return;}
+      if(src.value===dst.value){reset();return;}
+      const from=src.value,to=dst.value;
+      if(legacy){
+        const size=[from,to].includes('pl')?'понад 500 МБ':'понад 100 МБ';
+        if(!confirm('Резервний переклад також працює на пристрої. Потрібно завантажити '+size+'. Продовжити?')){
+          report('Завантаження скасовано.');return;
+        }
+      }
+      controller=new AbortController();
+      const {signal}=controller;
+      const progress=t=>{if(!signal.aborted)report(t);};
+      action.textContent='Зупинити';backup.hidden=true;
+      progress('Готую перекладач…');
       try{
-        const result=await translate(text,src.value,dst.value,t=>status(output,t));
-        output.lang=dst.value;
-        status(output,result||'');
-      }catch(e){status(output,e.message,true);}
-      finally{action.disabled=src.disabled=dst.disabled=false;}
-    };
-    if(auto&&defaultTo&&defaultTo!==from){block.open=true;action.click();}
+        let result=legacy?'':await nativeTranslation(text,from,to,signal);
+        if(signal.aborted)return;
+        if(!result||unchanged(text,result)){
+          result=(await machine({kind:legacy?'translate':'local',text,from,to},progress,signal)).trim();
+        }
+        if(signal.aborted)return;
+        if(!result||unchanged(text,result)){
+          report('Текст не змінився. Перевірте мову оригіналу або спробуйте іншу мову перекладу.',true);
+          backup.hidden=legacy;return;
+        }
+        output.lang=to;status(output,result);
+        const log=block.closest('.rz-log');
+        if(log&&block.open){
+          const top=output.getBoundingClientRect().top-log.getBoundingClientRect().top;
+          if(top<0||top+output.offsetHeight>log.clientHeight)log.scrollTop+=top-12;
+        }
+        note.textContent='Машинний переклад. Важливі деталі звірте з оригіналом.';
+      }catch(e){
+        if(!signal.aborted){
+          report(e.name==='Error'||e.name==='AbortError'?e.message:'Перекладач недоступний. Спробуйте інший браузер.',true);
+          backup.hidden=legacy||e.name==='AbortError'||(!e.canRetry&&e.name==='Error');
+        }
+      }finally{
+        if(!signal.aborted){controller=null;action.textContent='Перекласти';}
+      }
+    }
+    src.onchange=dst.onchange=reset;
+    action.onclick=()=>start();
+    backup.onclick=()=>start(true);
+    block.ontoggle=()=>{if(!block.open&&controller)reset();};
+    block.addEventListener('rz-stop',()=>{if(controller)reset();});
+    reset();
+    if(auto){
+      const apply=to=>{
+        reset();
+        if(!to){block.open=false;return;}
+        if(to===src.value){
+          if(block.open)report('Мова оригіналу збігається з вибраною мовою. За потреби змініть мову оригіналу.');
+          return;
+        }
+        dst.value=to;reset();block.open=true;start();
+      };
+      block.addEventListener('rz-auto',e=>apply(e.detail));
+      if(defaultTo)apply(defaultTo);
+    }
   }
 
   // Voice intake. The microphone never submits the form automatically.
@@ -260,7 +362,7 @@
     const find=x=>section.querySelector('['+'data-'+x+']');
     const log=find('log'),reply=find('compose'),field=reply.querySelector('textarea'),info=find('info');
     let dead=false,busy=false,cycle=null,pageFirst,lastMessage=0,prev='',timer;
-    const stop=()=>{dead=true;clearInterval(timer);section.remove();};
+    const stop=()=>{dead=true;clearInterval(timer);stopTranslations(section);section.remove();};
     sessions.set(key,{stop});
     function draw(s,older){
       const reset=cycle!==s.cycle;
@@ -390,7 +492,8 @@
     <button type="button" class="rz-link">Термінові заявки</button><button type="button" class="rz-link">Кому підходять мої ресурси?</button></div>
     <div id="rzPlan" aria-live="polite"></div></details>
     <div id="rzLangChoice" hidden><label for="rzAuto">Автопереклад описів заявок</label>
-      <select id="rzAuto"><option value="" selected>Вимкнено</option>${opts(null)}</select></div>`);
+      <select id="rzAuto"><option value="" selected>Вимкнено</option>${opts(null)}</select>
+      <small class="rz-caption">Мовний пакет завантажується на пристрій. До 56 МБ для однієї пари мов.</small></div>`);
   el('rzSuggestions').querySelectorAll('button').forEach(b=>b.onclick=()=>{
     const f=el('rzAsk');f.reset();f.elements.text.value=b.textContent;f.requestSubmit();
   });
@@ -424,8 +527,14 @@
     }catch(e){status(box,e.message,true);}finally{submit.disabled=false;}
   };
 
+  el('rzAuto').onchange=()=>{
+    if(!staff())return;
+    el('requestDetail').querySelector('.rz-translate')?.dispatchEvent(
+      new CustomEvent('rz-auto',{detail:el('rzAuto').value}));
+  };
   const originalView=showView;
   showView=function(id){
+    if(id!=='dashboard')stopTranslations(el('requestDetail'));
     if(id!=='track'){stopRooms('guest');el('trackResult').replaceChildren();el('trackForm').reset();}
     if(id!=='help' && (recorder||recordingStream||clip||ticket||el('rzRec').disabled))clearVoice();
     originalView(id);
@@ -433,14 +542,14 @@
   };
   const originalClear=clearSensitive;
   clearSensitive=function(){
-    stopRooms();unload();
+    stopTranslations(el('requestDetail'));stopRooms();unload();
     for(const id of ['rzPlan','rzAnswers','geoSummary','trackResult','receiptId','receiptCode'])el(id).replaceChildren();
     el('rzAsk').reset();el('trackForm').reset();el('rzLangChoice').hidden=el('rzPlanner').hidden=true;el('rzAuto').value='';
     receipt=null;
     originalClear();
   };
   const detailOriginal=showDetail;
-  showDetail=async function(id){const owner=me;await detailOriginal(id);if(!owner||me!==owner){el('requestDetail').replaceChildren();stopRooms('member');}};
+  showDetail=async function(id){stopTranslations(el('requestDetail'));const owner=me;await detailOriginal(id);if(!owner||me!==owner){el('requestDetail').replaceChildren();stopRooms('member');}};
   el('navLogout').addEventListener('click',()=>{clearVoice();el('helpForm').reset();});
   if(me){el('rzLangChoice').hidden=el('rzPlanner').hidden=!staff();el('rzChecks').hidden=!admin();}
   window.RazomPlus={tracking,detail,reviews,translation};

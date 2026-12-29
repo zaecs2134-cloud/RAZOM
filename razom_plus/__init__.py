@@ -9,7 +9,7 @@ router = APIRouter(prefix="/plus")
 for component in (rooms, assistant, voice):
     router.include_router(component.router)
 
-FILES = {"plus.js", "plus.css", "worker.js", "transformers.min.js", "leaflet.js",
+FILES = {"plus.js", "plus.css", "worker.js", "translation.js", "transformers.min.js", "leaflet.js",
          "leaflet.css", "images/layers.png", "images/layers-2x.png", "images/marker-icon.png",
          "images/marker-icon-2x.png", "images/marker-shadow.png"}
 
@@ -23,6 +23,12 @@ def assets(name: str):
             "default-src 'none'; script-src 'self' 'wasm-unsafe-eval' blob: https://cdn.jsdelivr.net; "
             "worker-src 'none'; connect-src https://cdn.jsdelivr.net https://huggingface.co "
             "https://*.huggingface.co https://*.hf.co blob:;"
+        )
+    if name == "translation.js":
+        headers["Content-Security-Policy"] = (
+            "default-src 'none'; script-src 'wasm-unsafe-eval' blob:; worker-src 'none'; "
+            "connect-src https://cdn.jsdelivr.net/npm/@browsermt/bergamot-translator@0.4.9/worker/ "
+            "https://storage.googleapis.com/storage/v1/b/moz-fx-translations-data--303e-prod-translations-data/o/;"
         )
     return FileResponse(Path(__file__).parent / "assets" / name, headers=headers)
 

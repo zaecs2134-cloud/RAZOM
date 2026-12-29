@@ -58,3 +58,14 @@
  .rz-bubble{max-width:97%}
  .rz-item{padding:11px}
 }
+.rz-langs{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));margin:10px 0}
+.rz-langs label{display:grid;gap:4px;font-size:13px;min-width:0;color:var(--rz-gray)}
+.rz-translate .rz-output:not(:empty){font-size:16px;line-height:1.5;border-left:3px solid var(--rz-teal);padding:4px 10px}
+.rz-translate .rz-output.rz-error{font-size:14px;border-color:currentColor}
+.rz-translate .rz-btn:disabled{cursor:default}
+.rz-log:has(.rz-translate[open]){max-height:min(60vh,530px)}
+@media(max-width:540px){
+ .rz-room{padding:12px 9px;margin-inline:-8px}
+ .rz-room .rz-log{padding-inline:0}
+ .rz-bubble:has(.rz-translate[open]){width:100%;max-width:100%;padding:10px}
+}

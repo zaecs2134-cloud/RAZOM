@@ -238,3 +238,59 @@ def test_frontend_and_assets(state):
     assert c.get('/plus/static/voice.py').status_code==404
     assert c.get('/plus/static/.env').status_code==404
 
+
+
+def test_translation_asset_policy(state):
+    client, _ = state
+    script = client.get('/plus/static/translation.js')
+    assert script.status_code == 200
+    assert 'javascript' in script.headers['content-type']
+    policy = script.headers['content-security-policy']
+    assert "default-src 'none'" in policy and "'unsafe-eval'" not in policy
+    assert "worker-src 'none'" in policy
+    assert 'https://cdn.jsdelivr.net/npm/@browsermt/' in policy
+    assert 'https://storage.googleapis.com/storage/v1/b/moz-fx-translations-data' in policy
+    assert script.headers['referrer-policy'] == 'no-referrer'
+    assert '/plus/static/translation.js' in client.get('/plus/static/plus.js').text
+
+
+def test_translation_worker_guards():
+    """Run the real worker in Node with every download intercepted. No model or API key needed."""
+    from pathlib import Path
+    import shutil
+    import subprocess
+
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('JavaScript checks require Node.js')
+    script = Path(__file__).resolve().parents[1] / 'razom_plus' / 'assets' / 'translation.js'
+    subprocess.run([node, '--input-type=module', '-e', """
+        import assert from 'node:assert/strict';
+        import {readFileSync} from 'node:fs';
+        import {runInNewContext} from 'node:vm';
+        const calls = [], events = [];
+        const ctx = {
+            self: {}, postMessage: e => events.push(e), performance,
+            fetch: async (url, options) => {
+                calls.push({url,options});
+                return {ok:true,arrayBuffer:async()=>new ArrayBuffer(1)};
+            }
+        };
+        runInNewContext(readFileSync(process.argv[1], 'utf8'), ctx);
+        async function check(from, to, reason){
+            await ctx.self.onmessage({data:{from,to,text:'fixture-private-text'}});
+            assert.equal(events.at(-1).failed,true);
+            assert.equal(events.at(-1).reason,reason);
+        }
+        await check('uk','uk','pair');
+        await check('uk','xx','pair');
+        assert.equal(calls.length,0);
+        await check('pl','uk','integrity');
+        assert.equal(calls.length,2);
+        for(const {url,options} of calls){
+            assert.ok(url.startsWith('https://cdn.jsdelivr.net/npm/@browsermt/'));
+            assert.equal(options.credentials,'omit');
+            assert.equal(options.body,undefined);
+        }
+        assert.ok(!JSON.stringify([events,calls]).includes('fixture-private-text'));
+    """, str(script)], check=True, timeout=15)
