@@ -43,7 +43,7 @@ def state(monkeypatch):
 
 def guest(c,**args):
     data=dict(city="Бровари",category="food",description="Вигаданий опис без контактів https://example.org",
-              consent=True,people_count=3,chat_only=True)
+              consent=True,people_count=3,chat_only=True,address="вул. Тестова, 10")
     return c.post("/public/requests",json={**data,**args})
 
 
@@ -62,7 +62,7 @@ def test_chat_only(state):
     assert guest(c,chat_only=False,phone=".......").status_code==422
     i=guest(c,address="Тестова 17",phone="+380000000000").json()["request_id"]
     r=c.get(f"/requests/{i}",headers=h['admin'])
-    assert 'Тестова' not in r.text and '+380' not in r.text and 'чаті' in r.json()['phone']
+    assert r.json()['address'] == 'Тестова 17' and '+380' not in r.text and 'чаті' in r.json()['phone']
 
 
 def test_isolated_chat(state):
@@ -294,3 +294,94 @@ def test_translation_worker_guards():
         }
         assert.ok(!JSON.stringify([events,calls]).includes('fixture-private-text'));
     """, str(script)], check=True, timeout=15)
+
+
+DEVICE = {"X-RAZOM-Device": "1"}
+LIST = "/public/device/requests"
+
+
+def remembered(c, **values):
+    body = dict(city="Бровари", category="food", description="Потрібні три продуктові набори.",
+                consent=True, people_count=3, chat_only=True, remember_device=True,
+                address="  вул. Вигадана, 10  ")
+    return c.post("/public/requests", headers=DEVICE, json={**body, **values})
+
+
+def test_delivery_address_visibility(state):
+    c, h = state
+    for addr in ("", "    ", "....", "1234", "а"):
+        assert guest(c, address=addr).status_code == 422
+    result = remembered(c)
+    assert result.status_code == 201
+    rid = result.json()["request_id"]
+    detail = f"/requests/{rid}"
+    for path in ("/requests", "/queues"):
+        listed = c.get(path, headers=h["v"])
+        assert listed.status_code == 200 and 'Вигадана' not in listed.text
+    assert c.get(detail, headers=h["v"]).status_code == 403
+    assert c.get(detail, headers=h["admin"]).json()["address"] == "вул. Вигадана, 10"
+    assert c.post(detail+"/claim", headers=h["v"]).json()["address"] == "вул. Вигадана, 10"
+    assert c.get(detail, headers=h["w"]).status_code == 403
+    assert c.get(detail, headers=h["v"]).json()["phone"] == "Зв’язок у чаті"
+    assert guest(c, chat_only=False, address="", phone="000000000").status_code == 201
+
+
+def test_multiple_requests_isolated_and_revocable(state):
+    _, h = state
+    with TestClient(m.app, base_url="https://testserver") as c, TestClient(m.app, base_url="https://testserver") as other:
+        first = remembered(c)
+        a = first.json()["request_id"]
+        code = first.json()["tracking_code"]
+        cookie = first.headers["set-cookie"].lower()
+        assert all(x in cookie for x in ("__host-", "httponly", "samesite=strict", "secure", "max-age=2592000", "path=/"))
+        key = c.cookies.get(m._DEVICE_COOKIE)
+        with m.SessionLocal() as db:
+            assert db.scalar(select(m.GuestDeviceAccess.device_hash)) == hashlib.sha256(key.encode()).hexdigest()
+        b = remembered(c, chat_only=False, phone="000000000").json()["request_id"]
+        assert c.cookies.get(m._DEVICE_COOKIE) == key
+        assert c.get(LIST).status_code == 403
+        assert other.get(LIST, headers=DEVICE).json() == []
+        third = remembered(other, chat_only=False, phone="000000000").json()["request_id"]
+        assert [x["request_id"] for x in other.get(LIST, headers=DEVICE).json()] == [third]
+        assert remembered(c, remember_device=False).status_code == 201
+        resp = c.get(LIST, headers=DEVICE)
+        assert [x["request_id"] for x in resp.json()] == [b, a]
+        assert "no-store" in resp.headers["cache-control"]
+        assert all(set(x) == {"request_id","city","status","category","created_at","needs_review"} for x in resp.json())
+        assert not any(x in resp.text for x in ("Вигадана",code,key,"0000000000","набори"))
+        room = f"/plus/device/{a}/room"
+        assert other.post(room, headers=DEVICE, json={}).status_code == 404
+        assert c.post(room, headers={**DEVICE,"Sec-Fetch-Site":"cross-site"}, json={}).status_code == 403
+        assert c.post(f"/plus/guest/{a}/room", json={"tracking_code":"bad"*12}).status_code==404
+        assert c.post(f"/requests/{a}/claim", headers=h["v"]).status_code==200
+        msg = dict(message="Зустрінемось біля входу", action="send",cycle=1)
+        assert c.post(room, headers=DEVICE, json=msg).json()["messages"][0]["text"] == msg['message']
+        assert c.post(f"/requests/{a}/complete", headers=h["v"]).status_code == 200
+        assert c.post(room, headers=DEVICE, json={"action":"answer","cycle":1,"outcome":"full"}).json()["outcome"]=="full"
+        assert c.delete(LIST, headers={**DEVICE,"Sec-Fetch-Site":"same-site"}).status_code == 403
+        assert c.delete(LIST, headers=DEVICE).status_code == 200
+        assert not c.cookies.get(m._DEVICE_COOKIE)
+        assert c.get(LIST, headers=DEVICE).json() == []
+        assert c.post(room, headers={**DEVICE,"cookie":f"{m._DEVICE_COOKIE}={key}"}, json={}).status_code == 404
+        assert other.get(LIST,headers=DEVICE).json()[0]["request_id"] == third
+        assert other.post("/public/requests/status",json={"request_id":a,"tracking_code":code}).status_code == 200
+        assert other.post(f"/plus/guest/{a}/room",json={"tracking_code":code}).json()["outcome"] == "full"
+
+
+def test_remember_only_by_choice_and_expiry(state):
+    c, _ = state
+    assert "set-cookie" not in guest(c).headers
+    assert guest(c,remember_device=True).status_code == 403
+    assert guest(c,remember_device="true").status_code == 422
+    with TestClient(m.app, base_url="https://testserver") as user:
+        user.cookies.set(m._DEVICE_COOKIE,'a'*43,domain="testserver.local")
+        r = remembered(user)
+        assert "a"*43 not in r.headers["set-cookie"]
+        rid = r.json()["request_id"]
+        assert user.get(LIST,headers=DEVICE).json()[0]["request_id"]==rid
+        with m.SessionLocal() as db:
+            grant = db.scalar(select(m.GuestDeviceAccess).where(m.GuestDeviceAccess.request_id==rid))
+            grant.expires_at = rooms.now()-timedelta(minutes=1)
+            db.commit()
+        assert user.get(LIST,headers=DEVICE).json() == []
+        assert user.post(f"/plus/device/{rid}/room",json={},headers=DEVICE).status_code==404

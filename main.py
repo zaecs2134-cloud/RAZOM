@@ -25,14 +25,14 @@ import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerifyMismatchError
 from dotenv import load_dotenv
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, status
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 from sqlalchemy import (
     Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, text,
-    create_engine, func, select, update,
+    create_engine, delete, func, select, update,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 from sqlalchemy.exc import IntegrityError
@@ -128,6 +128,15 @@ class GuestReceipt(Base):
     token_sha256: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class GuestDeviceAccess(Base):
+    """Only browser capabilities, never phone numbers, grant access to a receipt."""
+    __tablename__ = "guest_device_access"
+    device_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    request_id: Mapped[int] = mapped_column(
+        ForeignKey("guest_receipts.request_id", ondelete="CASCADE"), primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 
 class GuestScreening(Base):
@@ -242,10 +251,10 @@ from pydantic import model_validator
 
 
 class GuestSubmit(BaseModel):
-    """Guest form with an optional address; never published on the map."""
+    """Chat-only requests require a private delivery address."""
     category: Category
     city: str = Field(min_length=2, max_length=100)
-    # RAZOM 2.6: guest address (optional, kept in the existing private column).
+    remember_device: bool = Field(default=False, strict=True)
     address: str = Field(default="", max_length=250)
     description: str = Field(min_length=10, max_length=2000)
     chat_only: bool = Field(default=False, strict=True)
@@ -253,8 +262,10 @@ class GuestSubmit(BaseModel):
 
     @model_validator(mode="after")
     def check_channel(self):
+        self.address = self.address.strip()
         if self.chat_only:
-            self.address = ""
+            if len(self.address) < 4 or not any(c.isalpha() for c in self.address):
+                raise ValueError("Укажіть адресу доставки або пункт видачі.")
             self.phone = ""
         elif sum(c.isdigit() for c in self.phone) < 7:
             raise ValueError("Введіть телефон або оберіть чат.")
@@ -277,7 +288,7 @@ class GuestSubmit(BaseModel):
 class GuestCreated(BaseModel):
     request_id: int
     tracking_code: str
-    message: str = "Збережіть цей код. Він показується лише один раз."
+    message: str = "Резервний код для доступу з іншого браузера показується один раз."
 
 
 class GuestLookup(BaseModel):
@@ -536,9 +547,79 @@ def _screen_guest(payload: GuestSubmit, db: Session) -> tuple[bool, str]:
     return True, "Автоматична перевірка формату"
 
 
+_DEVICE_COOKIE = "__Host-razom-device"
+_DEVICE_LIFETIME = timedelta(days=30)
+
+
+def _browser_key(request: Request) -> str | None:
+    # This header is deliberately absent from the CORS allowlist.
+    if (request.headers.get("X-RAZOM-Device") != "1" or
+            request.headers.get("sec-fetch-site", "same-origin") != "same-origin"):
+        raise HTTPException(403, "Відкрийте розділ «Мої заявки» на сайті RAZOM.")
+    token = request.cookies.get(_DEVICE_COOKIE, "")
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{43}", token):
+        return None
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _remember_request(request: Request, response: Response, db: Session, rid: int):
+    digest = _browser_key(request)
+    now = datetime.now(timezone.utc)
+    db.execute(delete(GuestDeviceAccess).where(GuestDeviceAccess.expires_at <= now))
+    # Never adopt an arbitrary token chosen by a caller. Expiry is per receipt.
+    if digest and db.scalar(select(GuestDeviceAccess.request_id).where(
+            GuestDeviceAccess.device_hash == digest, GuestDeviceAccess.expires_at > now).limit(1)):
+        token = request.cookies[_DEVICE_COOKIE]
+    else:
+        token = secrets.token_urlsafe(32)
+        digest = hashlib.sha256(token.encode()).hexdigest()
+    db.add(GuestDeviceAccess(device_hash=digest, request_id=rid, expires_at=now + _DEVICE_LIFETIME))
+    response.set_cookie(_DEVICE_COOKIE, token, path="/", secure=True, httponly=True,
+                        samesite="strict", max_age=int(_DEVICE_LIFETIME.total_seconds()))
+
+
+def require_device_access(request: Request, db: Session, rid: int):
+    digest = _browser_key(request)
+    if not digest or db.scalar(select(GuestDeviceAccess.request_id).where(
+            GuestDeviceAccess.device_hash == digest, GuestDeviceAccess.request_id == rid,
+            GuestDeviceAccess.expires_at > datetime.now(timezone.utc))) is None:
+        _limit_anonymous(request, "device_unknown", 30, 600)
+        raise HTTPException(404, "Немає доступу в цьому браузері. Скористайтеся резервним кодом.")
+
+
+@app.get("/public/device/requests", response_model=list[GuestStatus])
+def device_requests(request: Request, db: Db):
+    digest = _browser_key(request)
+    if not digest:
+        return []
+    stmt = (select(HelpRequest.id, HelpRequest.category, HelpRequest.city, HelpRequest.status,
+                   GuestReceipt.reviewed_at, HelpRequest.created_at)
+            .join(GuestReceipt, GuestReceipt.request_id == HelpRequest.id)
+            .join(GuestDeviceAccess, GuestDeviceAccess.request_id == GuestReceipt.request_id)
+            .where(GuestDeviceAccess.device_hash == digest,
+                   GuestDeviceAccess.expires_at > datetime.now(timezone.utc))
+            .order_by(HelpRequest.created_at.desc(), HelpRequest.id.desc()))
+    return [GuestStatus(request_id=row.id, category=row.category, city=row.city,
+                        status=row.status, needs_review=row.reviewed_at is None,
+                        created_at=row.created_at) for row in db.execute(stmt)]
+
+
+@app.delete("/public/device/requests")
+def forget_device(request: Request, response: Response, db: Db):
+    digest = _browser_key(request)
+    if digest:
+        db.execute(delete(GuestDeviceAccess).where(GuestDeviceAccess.device_hash == digest))
+        db.commit()
+    response.delete_cookie(_DEVICE_COOKIE, path="/", secure=True, httponly=True, samesite="strict")
+    return {"forgotten": True}
+
+
 @app.post("/public/requests", response_model=GuestCreated, status_code=201)
-def submit_guest_request(payload: GuestSubmit, request: Request, db: Db, background_tasks: BackgroundTasks):
+def submit_guest_request(payload: GuestSubmit, request: Request, response: Response, db: Db,
+                         background_tasks: BackgroundTasks):
     """Anonymous *demo* intake: no authenticated user and no verified phone yet."""
+    if payload.remember_device:
+        _browser_key(request)
     if payload.website.strip():
         raise HTTPException(422, "Заявка не пройшла перевірку")
     _limit_anonymous(request, "submit", max_calls=4, seconds=3600)
@@ -560,6 +641,9 @@ def submit_guest_request(payload: GuestSubmit, request: Request, db: Db, backgro
     db.add(GuestReceipt(request_id=item.id,
                         token_sha256=hashlib.sha256(token.encode()).hexdigest(),
                         reviewed_at=datetime.now(timezone.utc) if auto_open else None))
+    if payload.remember_device:
+        db.flush()
+        _remember_request(request, response, db, item.id)
     db.add(GuestScreening(request_id=item.id,
                           outcome="auto_open" if auto_open else "needs_review", reason=screen_reason))
     db.commit()

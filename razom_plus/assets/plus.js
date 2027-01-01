@@ -206,17 +206,20 @@
     <div id="rzAudioState" class="rz-info" role="status"></div>
     <label for="rzText">Чернетка для перевірки</label><textarea id="rzText" maxlength="2000" rows="3" placeholder="Можна також вписати текст самостійно"></textarea>
     ${btn('rzApply','Заповнити форму','rz-primary')}</details>`);
-  el('step2').querySelector('h3').insertAdjacentHTML('afterend',`<label class="rz-check"><input type="checkbox" id="rzOnlyChat" name="chat_only">Зв’язок лише в чаті, без телефону й адреси</label>
-    <p class="rz-caption">Для входу в чат збережіть номер і секретний код. Не залишайте контакти в описі.</p>`);
-  el('hphone').closest('.form-field').insertAdjacentHTML('beforebegin',`<p id="rzChatNotice" class="rz-info" hidden>Для зв’язку відкривайте «Перевірити стан заявки». Чат з’явиться, коли волонтер візьме заявку.</p>`);
+  el('step2').querySelector('h3').insertAdjacentHTML('afterend',`<label class="rz-check"><input type="checkbox" id="rzOnlyChat" name="chat_only">Зв’язок лише в чаті, без телефону</label>
+    <p class="rz-caption">Для доставки вкажіть адресу в окремому полі. Не додавайте контакти до опису.</p>`);
+  el('hphone').closest('.form-field').insertAdjacentHTML('beforebegin',`<p id="rzChatNotice" class="rz-info" hidden>Відкрийте «Мої заявки». Коли волонтер візьме заявку, ви зможете написати йому в чат.</p>`);
   function syncOnlyChat(){
     const only=el('rzOnlyChat').checked;
-    for (const field of [el('hphone'),el('haddress')]){
-      field.disabled=only;
-      field.closest('.form-field').hidden=only;
-      if(only)field.value='';
-    }
-    el('hphone').required=!only;
+    const phone=el('hphone'), address=el('haddress');
+    phone.disabled=only;
+    phone.required=!only;
+    phone.closest('.form-field').hidden=only;
+    if(only)phone.value='';
+    address.required=only;
+    address.setCustomValidity('');
+    address.labels[0].textContent=only?'Адреса доставки (обов’язково)':'Адреса доставки (необов’язково)';
+    el('step3').querySelector('h3').textContent=only?'Зв’язок у чаті':'Як із вами зв’язатися?';
     el('rzChatNotice').hidden=!only;
   }
   el('rzOnlyChat').onchange=syncOnlyChat;
@@ -347,11 +350,12 @@
     }
   }
   function mountRoom(root,id,code){
-    const key=code?'guest':'member';
+    const guest=root===el('trackResult');
+    const key=guest?'guest':'member';
     stopRooms(key);
     const section=document.createElement('section');section.className='rz-box rz-room';
     root.append(section);
-    const path=code?'/plus/guest/'+id+'/room':'/plus/requests/'+id+'/room';
+    const path='/plus/'+(guest?(code?'guest':'device'):'requests')+'/'+id+'/room';
     section.innerHTML=`<div class="rz-between"><h3>Приватний чат</h3><button type="button" class="rz-link" data-refresh>Оновити</button></div>
       <p class="rz-caption">У чаті видно лише ролі. Не надсилайте коди, телефони чи домашні адреси. Повідомлення зберігаються в базі RAZOM.</p>
       <div data-out></div><p data-info role="status">Завантаження…</p>
@@ -370,11 +374,11 @@
       const outKey=JSON.stringify([s.status,s.outcome,s.can_answer,s.can_chat]);
       if(prev!==outKey){
         const out=find('out');out.replaceChildren();
-        const heading=code&&root.querySelector('.result h3');
+        const heading=guest&&root.querySelector('.result h3');
         if(heading){
           if(s.can_answer)heading.textContent='Очікуємо вашого підтвердження';
           else if(s.outcome)heading.textContent=results[s.outcome];
-          else if(s.status!=='new'||!heading.textContent.includes('очікує перевірки'))heading.textContent=states[s.status]||s.status;
+          else if(s.status!=='new'||!heading.textContent.toLowerCase().includes('очікує перевірки'))heading.textContent=states[s.status]||s.status;
         }
         if(s.outcome){
           const note=document.createElement('p');note.className='rz-info';
@@ -440,7 +444,6 @@
   function tracking(id,code){mountRoom(el('trackResult'),id,code);}
   el('trackForm').addEventListener('submit',()=>{stopRooms('guest');el('trackResult').replaceChildren();},true);
   el('trackForm').addEventListener('input',()=>{stopRooms('guest');el('trackResult').replaceChildren();});
-  el('receiptTrack').addEventListener('click',()=>el('trackForm').requestSubmit());
   el('analyticsTab').querySelector('h2').insertAdjacentHTML('afterend',`<div class="rz-box" id="rzChecks">
     <div class="rz-between"><h3>Відповіді заявників</h3>${btn('rzRefreshChecks','Оновити')}</div>
     <div id="rzAnswers" aria-live="polite"></div></div>`);
@@ -552,5 +555,5 @@
   showDetail=async function(id){stopTranslations(el('requestDetail'));const owner=me;await detailOriginal(id);if(!owner||me!==owner){el('requestDetail').replaceChildren();stopRooms('member');}};
   el('navLogout').addEventListener('click',()=>{clearVoice();el('helpForm').reset();});
   if(me){el('rzLangChoice').hidden=el('rzPlanner').hidden=!staff();el('rzChecks').hidden=!admin();}
-  window.RazomPlus={tracking,detail,reviews,translation};
+  window.RazomPlus={tracking,detail,reviews,translation,clearGuest:()=>stopRooms('guest')};
 })();

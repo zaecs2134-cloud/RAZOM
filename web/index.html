@@ -64,12 +64,27 @@ body{background:var(--canvas);color:var(--ink)} .wrap{max-width:1200px;padding-i
 @media(max-width:440px){.home-action{display:block}.home-action .btn{margin-top:16px;width:100%}.home-main-button{width:100%}.home-intro h1{font-size:2.35rem}.nav button{font-size:.8rem;padding:8px}.footer-row p{text-align:left}}
 </style>
 
+<style>
+#savedRequests{display:grid;gap:12px;margin:18px 0}
+.saved-item{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;border-radius:15px;border:1px solid #d8d8dc;background:#f7f7f8;padding:16px 18px}
+.saved-item div{min-width:0;overflow-wrap:anywhere;flex:1 1 215px}
+.saved-item small,.saved-item b{display:block}
+.saved-item small{color:#55565e;margin-bottom:3px}
+.saved-item strong{display:block;font-size:1.15rem;margin-bottom:4px}
+#receiptCode{overflow-wrap:anywhere;user-select:all}
+#receiptBackup,#byCode{padding-top:16px;margin-top:20px;border-top:1px solid #dddde2}
+#receiptBackup summary,#byCode summary{cursor:pointer;font-weight:bold}
+#forgetDevice{border:0;background:none;text-decoration:underline;color:inherit;padding:8px 0;cursor:pointer}
+#trackResult{scroll-margin-top:84px}
+#trackResult:focus{outline:none}
+#trackResult .result{overflow-wrap:anywhere}
+</style>
 </head>
 <body>
 <a class="skip-link" href="#main">Перейти до основного вмісту</a>
 <header class="site-header"><div class="wrap header-row">
  <a href="#home" class="brand" id="brandLink" aria-label="разом — головна"><span class="brand-mark" aria-hidden="true"><svg aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20s-8-4.5-8-10a4.5 4.5 0 0 1 8-2.8 4.5 4.5 0 0 1 8 2.8c0 5.5-8 10-8 10Z"/><path d="m9 12 2 2 4-4"/></svg></span><span class="brand-text">RAZOM<span class="brand-caption">Волонтерська платформа</span></span></a>
- <nav class="nav" aria-label="Головна навігація"><button type="button" id="navHome">Головна</button><button type="button" id="navTrack">Перевірити заявку</button><button type="button" id="navLogin">Увійти</button><button type="button" id="navDashboard">Мій кабінет</button><button type="button" id="navLogout" class="hidden">Вийти</button></nav>
+ <nav class="nav" aria-label="Головна навігація"><button type="button" id="navHome">Головна</button><button type="button" id="navTrack">Мої заявки</button><button type="button" id="navLogin">Увійти</button><button type="button" id="navDashboard">Мій кабінет</button><button type="button" id="navLogout" class="hidden">Вийти</button></nav>
 </div></header>
 <main class="wrap" id="main">
 <section id="home" aria-labelledby="homeTitle">
@@ -86,7 +101,7 @@ body{background:var(--canvas);color:var(--ink)} .wrap{max-width:1200px;padding-i
    <button type="button" id="startHelp" class="btn home-main-button">Подати заявку</button>
   </article>
   <div class="home-secondary">
-   <article class="home-action"><div><h2>Вже подали заявку?</h2><p>Перевірте її стан за номером і кодом.</p></div><button id="uiTrack" type="button" class="btn btn-outline">Перевірити статус</button></article>
+   <article class="home-action"><div><h2>Вже подали заявку?</h2><p>Перегляньте статус або напишіть волонтеру.</p></div><button id="uiTrack" type="button" class="btn btn-outline">Мої заявки</button></article>
    <article class="home-action"><div><h2>Хочете допомагати?</h2><p>Приєднайтеся до команди волонтерів.</p></div><button type="button" id="startVolunteer" class="btn btn-outline">Стати волонтером</button></article>
   </div>
  </div>
@@ -106,13 +121,14 @@ body{background:var(--canvas);color:var(--ink)} .wrap{max-width:1200px;padding-i
   </div><p class="form-help">Якщо потрібна негайна допомога, не чекайте відповіді з цього сайту.</p></div>
   <div id="step2" class="hidden"><h3>Розкажіть про ситуацію</h3>
    <div class="form-field"><label for="hcity">Населений пункт</label><input class="control" id="hcity" name="city" minlength="2" maxlength="100" placeholder="Наприклад, Львів або с. Приклад, Чернігівська область" required autocomplete="address-level2"><p class="form-help">Для невеликого села додайте область. Вулицю та номер будинку вкажіть окремо нижче.</p></div>
-   <!-- RAZOM 2.6: optional address and evacuation map -->
-   <div class="form-field"><label for="haddress">Адреса (необов'язково)</label><input class="control" id="haddress" name="address" maxlength="250" placeholder="Наприклад, вул. Тестова, 10" autocomplete="street-address"><p class="form-help">Для цієї демонстрації вказуйте лише вигадану адресу. Її побачать тільки адміністратор і волонтер, який взяв заявку; на мапі адреси не показуються.</p></div>
+   <div class="form-field"><label for="haddress">Адреса доставки (необов’язково)</label><input class="control" id="haddress" name="address" maxlength="250" placeholder="Наприклад, вул. Тестова, 10" autocomplete="street-address"><p class="form-help">Для тесту вкажіть вигадану адресу або пункт видачі. Це поле бачать адміністратор і волонтер, який взяв заявку. На мапі адреси немає.</p></div>
    <div class="form-field"><label for="hdescription">Що саме вам необхідно?</label><textarea class="control" id="hdescription" name="description" minlength="10" maxlength="2000" placeholder="Опишіть потрібну допомогу без приватних медичних подробиць" required></textarea></div>
    <div class="form-field"><label for="hpeople">Для скількох людей?</label><input class="control" id="hpeople" name="people_count" type="number" min="1" max="100" value="1" required></div>
    <details><summary>Додаткова інформація (необов'язково)</summary><div class="form-field"><label for="hurgency">Як швидко потрібна допомога?</label><select class="control" id="hurgency" name="urgency"><option value="1">Може зачекати</option><option value="3" selected>Найближчим часом</option><option value="5">Якомога швидше</option></select></div><label class="consent"><input type="checkbox" id="hvuln" name="vulnerable_people"> Серед нас є люди, яким потрібна додаткова увага</label></details>
   </div>
   <div id="step3" class="hidden"><h3>Як із вами зв'язатися?</h3><div class="form-field"><label for="hphone">Телефон для зв'язку</label><input class="control" id="hphone" name="phone" type="tel" minlength="7" maxlength="30" placeholder="Тестовий номер: +380000000000" autocomplete="tel" required><p class="form-help">У цій демонстрації телефон не перевіряється. Не вводьте справжній номер.</p></div>
+   <label class="consent"><input type="checkbox" id="hremember" name="remember_device" checked>
+    <span><b>Запам’ятати заявку в цьому браузері на 30 днів</b><br>Усі, хто користується цим браузером, зможуть відкрити заявку й чат. На чужому пристрої зніміть позначку.</span></label>
    <label class="consent"><input type="checkbox" id="hconsent" name="consent" required> Я розумію, що це тестова версія, і погоджуюся на обробку вигаданих даних у межах демонстрації.</label>
    <div class="result"><b>Перевірте інформацію</b><p id="helpReview" class="muted"></p></div>
   </div>
@@ -121,8 +137,26 @@ body{background:var(--canvas);color:var(--ink)} .wrap{max-width:1200px;padding-i
   <div class="form-footer"><button type="button" id="prevStep" class="btn btn-outline hidden">Назад</button><button type="button" id="nextStep" class="btn">Продовжити</button><button type="submit" id="sendHelp" class="btn hidden">Надіслати заявку</button></div>
  </form></div>
 </section>
-<section id="receiptPanel" class="hidden maxform section panel" aria-live="polite"><span class="badge">Заявку отримано</span><h2>Збережіть номер та секретний код</h2><p>Вони потрібні, щоб перевіряти стан звернення без реєстрації. Секретний код показується лише один раз.</p><div class="receipt"><div>Номер заявки: <b id="receiptId"></b></div><div>Секретний код: <b id="receiptCode"></b></div></div><p class="important">Не публікуйте секретний код. Якщо ви його втратите, самостійно перевірити статус не вийде.</p><div class="actions"><button type="button" class="btn" id="copyReceipt">Скопіювати дані</button><button type="button" class="btn btn-outline" id="receiptTrack">Перевірити заявку</button></div></section>
-<section id="track" class="hidden section maxform"><div class="panel"><h2>Перевірити стан заявки</h2><p class="muted">Введіть номер та секретний код, які ви отримали після подання заявки.</p><form id="trackForm"><div class="form-field"><label for="trackId">Номер заявки</label><input class="control" id="trackId" name="request_id" type="number" min="1" required></div><div class="form-field"><label for="trackCode">Секретний код</label><input class="control" id="trackCode" name="tracking_code" required minlength="25" maxlength="128" autocomplete="off"></div><button type="submit" class="btn">Перевірити статус</button></form><div id="trackResult" aria-live="polite"></div></div></section>
+<section id="receiptPanel" class="hidden maxform section panel" aria-live="polite">
+ <span class="badge">Заявку отримано</span><h2>Заявка №<span id="receiptId"></span></h2>
+ <p id="receiptHint"></p>
+ <button type="button" class="btn" id="receiptTrack">Відкрити заявку</button>
+ <details id="receiptBackup"><summary>Резервний код для іншого браузера</summary>
+ <p>Щоб відкрити заявку з іншого пристрою або після очищення браузера, збережіть номер і код зараз. Код видно лише тут. Не передавайте його іншим.</p>
+ <p class="receipt"><b id="receiptCode"></b></p>
+ <button type="button" class="btn btn-outline" id="copyReceipt">Скопіювати номер і код</button></details>
+</section>
+<section id="track" class="hidden section maxform"><div class="panel"><h2>Мої заявки</h2>
+ <p class="muted" id="deviceHint"></p><div id="savedRequests" aria-live="polite"></div>
+ <button type="button" id="forgetDevice" class="hidden">Забути заявки в цьому браузері</button>
+ <details id="byCode"><summary>Відкрити за номером і кодом</summary>
+ <p>Якщо ви подавали заявку в іншому браузері, введіть її номер і резервний код.</p>
+ <form id="trackForm" autocomplete="off"><div class="form-field"><label for="trackId">Номер заявки</label>
+ <input class="control" id="trackId" name="request_id" type="number" min="1" required></div>
+ <div class="form-field"><label for="trackCode">Резервний код</label>
+ <input class="control" id="trackCode" name="tracking_code" type="password" required minlength="25" maxlength="128" autocomplete="off"></div>
+ <button type="submit" class="btn">Відкрити заявку</button></form></details>
+ <div id="trackResult" tabindex="-1" aria-live="polite"></div></div></section>
 <section id="auth" class="hidden section maxform"><aside class="pro-auth"><span class="pro-label">RAZOM / Робочий простір</span><h2>Координація в одному кабінеті</h2><p>Захищений вхід для волонтерів та адміністрації.</p><hr><ul><li>Черги та пріоритети звернень</li><li>Облік і розподіл ресурсів</li><li>Мапа та інструменти координації</li></ul><p>Доступ до розділів залежить від ролі та підтвердження акаунта.</p></aside><div class="panel"><h2 id="authHeading">Вхід для волонтерів та адміністрації</h2><p class="muted">Людям, які просять допомогу, реєструватися не потрібно. Заявку на роль адміністратора можна подати на головній сторінці.</p><form id="loginForm"><div class="form-field"><label for="loginEmail">Електронна пошта</label><input class="control" id="loginEmail" name="email" type="email" autocomplete="username" required></div><div class="form-field"><label for="loginPass">Пароль</label><input class="control" id="loginPass" name="password" type="password" autocomplete="current-password" required></div><button class="btn wide">Увійти</button></form><div class="divider"></div><details id="volunteerDetails"><summary>Зареєструватися як волонтер</summary><form id="registerForm"><div class="form-field"><label for="regName">Ім'я та прізвище</label><input class="control" id="regName" name="full_name" minlength="2" maxlength="100" required></div><div class="form-field"><label for="regEmail">Електронна пошта</label><input class="control" id="regEmail" name="email" type="email" autocomplete="email" required></div><div class="form-field"><label for="regPassword">Пароль, не менше 10 символів</label><input class="control" id="regPassword" name="password" type="password" minlength="10" maxlength="128" autocomplete="new-password" required></div><button class="btn wide">Створити акаунт волонтера</button></form></details></div></section>
 <section id="dashboard" class="hidden section"><div class="pro-dash-top"><span>Робочий простір / <strong>Координація</strong></span><span>RAZOM · навчальна платформа</span></div><div class="dash-head"><div><span class="eyebrow" id="dashRole">Кабінет</span><h1 id="dashTitle">Мій кабінет</h1></div><span id="dashEmail" class="muted small"></span></div>
  <div id="tgBox" class="important hidden"></div>
@@ -172,23 +206,151 @@ let token=sessionStorage.getItem('access_token')||'', me=null, inventory=[], sta
 const safe=(v)=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[c]));
 const formData=(form)=>Object.fromEntries(new FormData(form).entries());
 function toggle(id,yes){$(id).classList.toggle('hidden',!yes)}
-function showView(id){for(const section of ['home','help','receiptPanel','track','auth','dashboard'])toggle(section,section===id);window.scrollTo(0,0);}
+function showView(id){for(const section of ['home','help','receiptPanel','track','auth','dashboard'])toggle(section,section===id);window.scrollTo(0,0);guestView(id);}
 function notify(message,error=false){$('notice').textContent=message;$('notice').className=error?'message error':'message';clearTimeout(notify.timer);notify.timer=setTimeout(()=>toggle('notice',false),5000)}
-async function api(path,method='GET',body){const headers={};if(token)headers.Authorization=`Bearer ${token}`;let payload;
+async function api(path,method='GET',body){const headers={};if(path==='/public/requests'||/^\/(public|plus)\/device\//.test(path))headers['X-RAZOM-Device']='1';if(token)headers.Authorization=`Bearer ${token}`;let payload;
 if(body!==undefined){headers['Content-Type']='application/json';payload=JSON.stringify(body)}
 let r;try{r=await fetch(path,{method,headers,body:payload})}catch{throw Error('Немає зв’язку із сервером')}
 if(!r.ok){let detail;try{detail=(await r.json()).detail}catch{}throw Error(Array.isArray(detail)?detail.map(x=>x.msg).join('; '):(detail||`Помилка ${r.status}`))}
 return r.json()}
-function navigate(id){showView(id);if(id==='auth')$('loginEmail').focus();if(id==='track')$('trackId').focus();}
+function navigate(id){showView(id);if(id==='auth')$('loginEmail').focus();}
 $('brandLink').onclick=e=>{e.preventDefault();navigate('home')};$('navHome').onclick=()=>navigate('home');$('navTrack').onclick=()=>navigate('track');$('navLogin').onclick=()=>navigate('auth');
-$('startHelp').onclick=()=>{stage=1;updateStage();navigate('help')};$('startVolunteer').onclick=()=>{$('volunteerDetails').open=true;navigate('auth')};$('receiptTrack').onclick=()=>{$('trackId').value=receipt.request_id;$('trackCode').value=receipt.tracking_code;navigate('track')};
+$('startHelp').onclick=()=>{stage=1;updateStage();navigate('help')};$('startVolunteer').onclick=()=>{$('volunteerDetails').open=true;navigate('auth')};
 function updateStage(){for(let i=1;i<=3;i++)toggle('step'+i,i===stage);$('stepLabel').textContent=`Крок ${stage} із 3`;$('stepPercent').textContent=`${Math.round(stage/3*100)}%`;$('stepBar').style.width=`${Math.round(stage/3*100)}%`;toggle('prevStep',stage>1);toggle('nextStep',stage<3);toggle('sendHelp',stage===3);toggle('helpError',false);if(stage===3){const f=formData($('helpForm'));$('helpReview').textContent=`${categories[f.category]||''}. ${f.city||''}. Адреса: ${f.address?.trim()||'не вказана'}. Для ${f.people_count||1} людей. ${f.description||''}`} }
-function stepValid(){const ids=stage===1?[]:stage===2?['hcity','haddress','hdescription','hpeople']:['hphone','hconsent'];if(stage===1&&!document.querySelector('input[name="category"]:checked')){setHelpError('Оберіть, яка допомога вам потрібна.');return false}for(const id of ids){if(!$(id).checkValidity()){$(id).reportValidity();return false}}return true}
+function stepValid(){const address=$('haddress');
+if(stage===2){
+ const v=address.value.trim();
+ address.setCustomValidity(address.required&&(v.length<4||!/\p{L}/u.test(v))?'Укажіть адресу доставки або пункт видачі.':'');
+}
+const ids=stage===1?[]:stage===2?['hcity','haddress','hdescription','hpeople']:['hphone','hconsent'];if(stage===1&&!document.querySelector('input[name="category"]:checked')){setHelpError('Оберіть, яка допомога вам потрібна.');return false}for(const id of ids){if(!$(id).checkValidity()){$(id).reportValidity();return false}}return true}
+$('haddress').addEventListener('input',()=> $('haddress').setCustomValidity(''));
 function setHelpError(msg){$('helpError').textContent=msg;toggle('helpError',true)}
 $('nextStep').onclick=()=>{if(stepValid()){stage++;updateStage();$('helpHeading').focus?.()}};$('prevStep').onclick=()=>{stage--;updateStage()};
-$('helpForm').onsubmit=async(e)=>{e.preventDefault();if(stage!==3||!stepValid())return;const f=formData(e.target);const body={category:f.category,city:f.city.trim(),address:(f.address||'').trim(),description:f.description.trim(),phone:(f.phone||"").trim(),chat_only:!!f.chat_only,people_count:Number(f.people_count),urgency:Number(f.urgency||3),vulnerable_people:!!f.vulnerable_people,consent:!!f.consent,website:f.website||''};$('sendHelp').disabled=true;try{receipt=await api('/public/requests','POST',body);$('receiptId').textContent=receipt.request_id;$('receiptCode').textContent=receipt.tracking_code;e.target.reset();showView('receiptPanel')}catch(err){setHelpError(err.message)}finally{$('sendHelp').disabled=false}};
+$('helpForm').onsubmit=async(e)=>{e.preventDefault();if(stage!==3||!stepValid())return;const f=formData(e.target);const body={category:f.category,city:f.city.trim(),address:(f.address||'').trim(),description:f.description.trim(),phone:(f.phone||"").trim(),chat_only:!!f.chat_only,remember_device:!!f.remember_device,people_count:Number(f.people_count),urgency:Number(f.urgency||3),vulnerable_people:!!f.vulnerable_people,consent:!!f.consent,website:f.website||''};$('sendHelp').disabled=true;
+ try{
+   const created=await api('/public/requests','POST',body);
+   receipt=created;
+   $('receiptId').textContent=created.request_id;
+   $('receiptCode').textContent=created.tracking_code;
+   $('receiptBackup').open=!body.remember_device;
+   $('receiptHint').textContent=body.remember_device?'Перевіряємо, чи є доступ у цьому браузері…':'Ви не зберігаєте доступ у браузері. Скопіюйте номер і код, щоб повернутися до заявки.';
+   e.target.reset();
+   $('helpReview').textContent='';
+   showView('receiptPanel');
+   if(body.remember_device){
+     let saved=false;
+     try{saved=(await api('/public/device/requests')).some(r=>r.request_id===created.request_id)}catch{}
+     if(receipt!==created)return;
+     created.saved=saved;
+     if(!saved)$('receiptBackup').open=true;
+     $('receiptHint').textContent=saved?'У цьому браузері відкрийте «Мої заявки». Статус і чат доступні без коду протягом 30 днів.':'Не вдалося підтвердити доступ у цьому браузері. Збережіть номер і код. Повторно надсилати заявку не потрібно.';
+   }
+ }catch(err){setHelpError(err.message)}finally{$('sendHelp').disabled=false}
+};
 $('copyReceipt').onclick=async()=>{if(!receipt)return;const value=`RAZOM — тестова заявка\nНомер: ${receipt.request_id}\nКод: ${receipt.tracking_code}`;try{await navigator.clipboard.writeText(value);notify('Номер і код скопійовано')}catch{notify('Виділіть і скопіюйте номер та код вручну',true)}};
-$('trackForm').onsubmit=async e=>{e.preventDefault();const f=formData(e.target);try{const r=await api('/public/requests/status','POST',{request_id:Number(f.request_id),tracking_code:f.tracking_code.trim()});const s=r.needs_review?'Заявка отримана, очікує перевірки':states[r.status]||r.status;$('trackResult').innerHTML=`<div class="result"><span class="badge">Заявка №${r.request_id}</span><h3>${safe(s)}</h3><p>Категорія: ${safe(categories[r.category]||r.category)} · Місто: ${safe(r.city)}</p></div>`;window.RazomPlus?.tracking(r.request_id,f.tracking_code.trim());}catch(err){$('trackResult').innerHTML=`<div class="message error" role="alert">${safe(err.message)}</div>`}};
+let listVersion=0,roomVersion=0;
+function statusLabel(r){
+  return r.needs_review?'Очікує перевірки':states[r.status]||r.status;
+}
+function clearGuestRoom(){
+  ++roomVersion;
+  window.RazomPlus?.clearGuest();
+  $('trackResult').replaceChildren();
+}
+function guestView(id){
+  if(id!=='receiptPanel'){
+    receipt=null;
+    $('receiptCode').textContent=$('receiptId').textContent=$('receiptHint').textContent='';
+    $('receiptBackup').open=false;
+  }
+  ++listVersion;
+  clearGuestRoom();
+  $('savedRequests').replaceChildren();
+  $('trackForm').reset();
+  $('byCode').open=false;
+  toggle('forgetDevice',false);
+  if(id==='track')loadSavedRequests();
+}
+async function loadSavedRequests(){
+  const version=++listVersion;
+  const list=$('savedRequests');
+  $('deviceHint').textContent='Шукаємо заявки…';
+  try{
+    const rows=await api('/public/device/requests');
+    if(version!==listVersion)return;
+    list.replaceChildren();
+    $('deviceHint').textContent=rows.length?'Тут видно заявки, збережені в цьому браузері за останні 30 днів.':'У цьому браузері поки немає збережених заявок. Якщо у вас є номер і код, відкрийте заявку нижче.';
+    toggle('forgetDevice',!!rows.length);
+    for(const r of rows){
+      const row=document.createElement('article');
+      row.className='saved-item';
+      const date=new Date(r.created_at).toLocaleDateString('uk-UA');
+      row.innerHTML=`<div><small>Заявка №${Number(r.request_id)} · ${safe(date)}</small><strong>${safe(categories[r.category]||r.category)} · ${safe(r.city)}</strong><b>${safe(statusLabel(r))}</b></div><button class="btn" type="button" aria-label="Відкрити заявку №${Number(r.request_id)}">Відкрити</button>`;
+      row.querySelector('button').onclick=()=>openGuest(r);
+      list.append(row);
+    }
+  }catch{
+    if(version===listVersion)$('deviceHint').textContent='Не вдалося завантажити заявки. Спробуйте ще раз або введіть резервний код.';
+  }
+}
+function openGuest(r,code=null){
+  clearGuestRoom();
+  $('trackForm').reset();
+  $('byCode').open=false;
+  $('trackResult').innerHTML=`<div class="result"><span class="badge">Заявка №${Number(r.request_id)}</span><h3>${safe(statusLabel(r))}</h3><p>${safe(categories[r.category]||r.category)} · ${safe(r.city)}</p></div>`;
+  window.RazomPlus?.tracking(r.request_id,code);
+  $('trackResult').focus({preventScroll:true});
+  $('trackResult').scrollIntoView({block:'start'});
+}
+async function openWithCode(id,code){
+  clearGuestRoom();
+  const version=roomVersion;
+  try{
+    const result=await api('/public/requests/status','POST',{request_id:id,tracking_code:code});
+    if(version===roomVersion)openGuest(result,code);
+  }catch(err){
+    if(version===roomVersion){
+      $('byCode').open=true;
+      $('trackResult').innerHTML=`<div class="message error" role="alert">${safe(err.message)}</div>`;
+    }
+  }
+}
+$('receiptTrack').onclick=()=>{
+  if(!receipt)return;
+  const {request_id,tracking_code,saved}=receipt;
+  if(!saved&&!confirm('Збережіть номер і код перед переходом. Уже зберегли їх?'))return;
+  navigate('track');
+  openWithCode(request_id,tracking_code);
+};
+$('trackForm').oninput=clearGuestRoom;
+$('trackForm').onsubmit=e=>{
+  e.preventDefault();
+  openWithCode(Number($('trackId').value),$('trackCode').value.trim());
+};
+$('forgetDevice').onclick=async()=>{
+  if(!confirm('Прибрати доступ до всіх заявок у цьому браузері? Самі заявки залишаться. Щоб повернутися до них, знадобляться номери й резервні коди.'))return;
+  $('forgetDevice').disabled=true;
+  try{
+    await api('/public/device/requests','DELETE');
+    if(!$('track').classList.contains('hidden'))guestView('track');
+    notify('Доступ із цього браузера прибрано. Заявки не скасовано.');
+    if('BroadcastChannel' in window){
+      const bc=new BroadcastChannel('razom-receipts');bc.postMessage('forget');bc.close();
+    }
+  }catch(err){notify(err.message,true)}finally{$('forgetDevice').disabled=false}
+};
+if('BroadcastChannel' in window){
+  const bc=new BroadcastChannel('razom-receipts');
+  bc.onmessage=e=>{
+    if(e.data!=='forget')return;
+    if(!$('track').classList.contains('hidden'))guestView('track');
+    if(!$('receiptPanel').classList.contains('hidden'))navigate('home');
+  };
+}
+window.addEventListener('pageshow',e=>{
+  if(e.persisted&&(!$('track').classList.contains('hidden')||!$('receiptPanel').classList.contains('hidden')))navigate('home');
+});
+
 async function login(email,password){const form=new URLSearchParams({username:email,password});const r=await fetch('/auth/login',{method:'POST',body:form});if(!r.ok)throw Error('Неправильна пошта або пароль');const obj=await r.json();token=obj.access_token;sessionStorage.setItem('access_token',token);await renderDashboard()}
 $('loginForm').onsubmit=async e=>{e.preventDefault();try{const f=formData(e.target);await login(f.email,f.password);e.target.reset();notify('Вхід виконано')}catch(err){notify(err.message,true)}};
 $('registerForm').onsubmit=async e=>{e.preventDefault();try{const f=formData(e.target);await api('/auth/register','POST',{...f,role:'volunteer'});await login(f.email,f.password);e.target.reset();notify('Акаунт створено. Дочекайтеся перевірки адміністрацією.')}catch(err){notify(err.message,true)}};
@@ -590,6 +752,6 @@ tab = function(name) {
  draw();
 })();
 </script>
-<script src="/plus/static/plus.js?v=402"></script>
+<script src="/plus/static/plus.js?v=403"></script>
 </body>
 </html>

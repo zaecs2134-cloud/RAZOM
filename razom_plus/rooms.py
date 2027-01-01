@@ -81,14 +81,17 @@ def alert_problem(rid):
                                         m.telegram_bot.request_link(rid))
 
 
-def room(rid, payload, db, req, tasks, user=None):
+def room(rid, payload, db, req, tasks, user=None, *, device=False):
     writing = payload.action != "read"
-    if user is None:
+    if device:
+        m.require_device_access(req, db, rid)
+    elif user is None:
         receipt = db.scalar(select(GuestReceipt).where(GuestReceipt.request_id == rid))
         sig = hashlib.sha256(payload.tracking_code.encode()).hexdigest()
         if not receipt or not secrets.compare_digest(sig, receipt.token_sha256):
             m._limit_anonymous(req, "thread_unknown", 30, 600)
             raise HTTPException(404, "Перевірте номер та код заявки.")
+    if user is None:
         m._limit_anonymous(req, f"thread_guest_{rid}", 180, 600)
     query = select(H).where(H.id == rid)
     # A reassignment must not advance the cycle between the access check and message retrieval.
@@ -149,6 +152,11 @@ def room(rid, payload, db, req, tasks, user=None):
     if writing:
         db.commit()
     return result
+
+
+@router.post("/device/{rid}/room")
+def device_room(rid: int, payload: Action, db: Db, request: Request, background_tasks: BackgroundTasks):
+    return room(rid, payload, db, request, background_tasks, device=True)
 
 
 @router.post("/guest/{rid}/room")
